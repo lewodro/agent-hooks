@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@agent-hooks/marginfi-adapter": "workspace:*",
+    "@agent-hooks/adapter-core": "workspace:*",
     "@solendprotocol/solend-sdk": "^0.13.0",
     "@solana/web3.js": "^1.95.4",
     "bn.js": "^5.2.1"
