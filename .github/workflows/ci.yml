@@ -38,7 +38,7 @@ jobs:
       - run: pnpm test
       - name: exercise durable replay against PostgreSQL
         run: pnpm --filter @agent-hooks/agent-brain test:postgres
-      - name: exercise persistent trigger claims against PostgreSQL
+      - name: exercise trigger claims and durable wake queue against PostgreSQL
         run: pnpm --filter @agent-hooks/trigger-hooks test:postgres
       - run: pnpm typecheck
       - run: pnpm build
