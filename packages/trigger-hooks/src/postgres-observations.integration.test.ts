@@ -67,6 +67,13 @@ test("PostgreSQL observations support idempotent concurrent appends and ordered 
     assert.equal(await feedB.advanceCursor("agent:harbor", all[0]!.sequence, all.at(-1)!.sequence + 1n), false,
       "a checkpoint cannot move past committed observations");
     assert.equal(await feedA.advanceCursor("agent:harbor", all[0]!.sequence, all[3]!.sequence), true);
+
+    const racingUpdates = await Promise.all([
+      feedA.advanceCursor("agent:concurrent", 0n, all[2]!.sequence),
+      feedB.advanceCursor("agent:concurrent", 0n, all[4]!.sequence),
+    ]);
+    assert.equal(racingUpdates.filter(Boolean).length, 1, "only one worker can advance a shared checkpoint at a time");
+    assert.ok([all[2]!.sequence, all[4]!.sequence].includes(await feedA.getCursor("agent:concurrent")));
   } finally {
     await poolA?.end();
     await poolB?.end();
