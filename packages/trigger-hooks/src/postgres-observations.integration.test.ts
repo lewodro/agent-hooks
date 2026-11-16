@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Pool } from "pg";
+import { PublicKey, type Connection } from "@solana/web3.js";
 
-import type { ChainObservation } from "./index.js";
+import { SolanaLogSource, type ChainObservation } from "./index.js";
 import { ObservationIdConflictError, PostgresObservationStore } from "./postgres-observations.js";
 import type { TriggerPostgreSqlExecutor } from "./postgres-dedupe.js";
 
@@ -77,6 +78,58 @@ test("PostgreSQL observations support idempotent concurrent appends and ordered 
   } finally {
     await poolA?.end();
     await poolB?.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`);
+    await admin.end();
+  }
+});
+
+test("Solana RPC backfill persists chronological observations idempotently in PostgreSQL", { skip: !databaseUrl }, async () => {
+  const admin = new Pool({ connectionString: databaseUrl, max: 2 });
+  const schema = `agent_hooks_backfill_it_${process.pid}_${Date.now()}`;
+  const quotedSchema = `"${schema}"`;
+  let pool: Pool | undefined;
+
+  try {
+    await admin.query(`CREATE SCHEMA ${quotedSchema}`);
+    pool = new Pool({ connectionString: databaseUrl, max: 2, options: `-c search_path=${schema}` });
+    const executor: TriggerPostgreSqlExecutor = {
+      query: async (statement, parameters = []) => {
+        const result = await pool!.query(statement, parameters);
+        return { rows: result.rows as Record<string, unknown>[] };
+      },
+    };
+    const store = new PostgresObservationStore(executor);
+    await store.initialize();
+
+    const page = [
+      { signature: "sig-new", slot: 30, blockTime: 3, err: null, memo: null, confirmationStatus: "confirmed" },
+      { signature: "sig-mid", slot: 20, blockTime: 2, err: null, memo: null, confirmationStatus: "confirmed" },
+      { signature: "sig-old", slot: 10, blockTime: 1, err: null, memo: null, confirmationStatus: "confirmed" },
+      { signature: "sig-checkpoint", slot: 5, blockTime: 0, err: null, memo: null, confirmationStatus: "confirmed" },
+    ];
+    const slots: Record<string, number> = { "sig-new": 30, "sig-mid": 20, "sig-old": 10 };
+    const connection = {
+      getSignaturesForAddress: async () => page,
+      getTransaction: async (signature: string) => ({
+        slot: slots[signature],
+        blockTime: null,
+        meta: { logMessages: [`Program ${signature}`] },
+      }),
+    } as unknown as Connection;
+    const source = new SolanaLogSource({
+      connection,
+      programId: PublicKey.default,
+      onObservation: (item) => store.append(`solana:${item.signature}`, item),
+    });
+
+    const options = { untilSignature: "sig-checkpoint", maxSignatures: 3 };
+    await source.backfill(options);
+    await source.backfill(options);
+    const records = await store.readAfter(0n, 10);
+    assert.deepEqual(records.map(({ observation }) => observation.signature), ["sig-old", "sig-mid", "sig-new"]);
+    assert.deepEqual(records.map(({ observation }) => observation.slot), [10n, 20n, 30n]);
+  } finally {
+    await pool?.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`);
     await admin.end();
   }
