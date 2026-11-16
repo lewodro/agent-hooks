@@ -7,6 +7,16 @@ import prompts from "prompts";
 
 import { STANDARD_HOOK_NAMES } from "@agent-hooks/sdk";
 
+const LIFECYCLE_FLAGS = new Set([
+  "BeforeDeposit", "AfterDeposit", "BeforeBorrow", "AfterBorrow",
+  "BeforeRepay", "AfterRepay", "BeforeLiquidate", "AfterLiquidate",
+]);
+
+export function validateHookScaffoldInput(name: string, lifecycle: string): void {
+  if (!/^[A-Z][A-Za-z0-9]*$/.test(name)) throw new Error("Hook name must be PascalCase letters and digits only");
+  if (!LIFECYCLE_FLAGS.has(lifecycle)) throw new Error(`Unsupported lifecycle: ${lifecycle}`);
+}
+
 export function hookTemplate(name: string, lifecycle: string): string {
   const binding = bindingName(name);
   return `import { flagsFrom, type HookSpec } from "@agent-hooks/sdk";
@@ -46,6 +56,7 @@ export function createCommand(): Command {
         })).v;
         const lifecycle = opts.lifecycle;
         if (!name) throw new Error("Hook name required");
+        validateHookScaffoldInput(name, lifecycle);
         const dir = path.resolve(process.cwd(), name);
         await mkdir(dir, { recursive: true });
         await writeFile(path.join(dir, `${name}.ts`), hookTemplate(name, lifecycle));
