@@ -275,6 +275,7 @@ export interface RpcLogSourceOptions {
   programId: PublicKey;
   commitment?: Finality;
   onObservation: (observation: ChainObservation) => Promise<void>;
+  onError?: (error: unknown, signature: string) => void | Promise<void>;
 }
 
 /** RPC log source. It authenticates the subscribed program, but does not decode protocol events. */
@@ -288,7 +289,23 @@ export class SolanaLogSource {
     this.subscriptionId = this.options.connection.onLogs(
       this.options.programId,
       (logs: Logs) => {
-        void this.handle(logs);
+        void this.handle(logs).catch(async (error: unknown) => {
+          if (!this.options.onError) {
+            process.emitWarning(asError(error), {
+              code: "AGENT_HOOKS_SOLANA_LOG_ERROR",
+              detail: `Observation callback failed for ${logs.signature}`,
+            });
+            return;
+          }
+          try {
+            await this.options.onError(error, logs.signature);
+          } catch (reportError) {
+            process.emitWarning(asError(reportError), {
+              code: "AGENT_HOOKS_SOLANA_LOG_ERROR_HANDLER",
+              detail: `Error handler failed for ${logs.signature}`,
+            });
+          }
+        });
       },
       this.options.commitment ?? "confirmed",
     );
@@ -319,6 +336,10 @@ export class SolanaLogSource {
       receivedAt: new Date().toISOString(),
     });
   }
+}
+
+function asError(value: unknown): Error {
+  return value instanceof Error ? value : new Error(String(value));
 }
 
 export interface SignedWebhookOptions {
