@@ -40,3 +40,96 @@ test("Solana log source reports durable observation failures through onError", a
   assert.equal(transactionOptions?.maxSupportedTransactionVersion, 1);
   await source.stop();
 });
+
+test("Solana backfill buffers a bounded gap and delivers observations oldest first", async () => {
+  const delivered: string[] = [];
+  let signatureOptions: { before?: string; until?: string; limit?: number } | undefined;
+  const page = [
+    { signature: "sig-new", slot: 30, blockTime: 3, err: null, memo: null, confirmationStatus: "finalized" },
+    { signature: "sig-mid", slot: 20, blockTime: 2, err: null, memo: null, confirmationStatus: "finalized" },
+    { signature: "sig-old", slot: 10, blockTime: 1, err: null, memo: null, confirmationStatus: "finalized" },
+    { signature: "sig-checkpoint", slot: 5, blockTime: 0, err: null, memo: null, confirmationStatus: "finalized" },
+  ] as Awaited<ReturnType<Connection["getSignaturesForAddress"]>>;
+  const slots: Record<string, number> = { "sig-new": 30, "sig-mid": 20, "sig-old": 10 };
+  const connection = {
+    getSignaturesForAddress: async (_programId: PublicKey, options: typeof signatureOptions) => {
+      signatureOptions = options;
+      return page;
+    },
+    getTransaction: async (signature: string) => ({
+      slot: slots[signature],
+      blockTime: null,
+      meta: { logMessages: [`Program ${signature}`] },
+    }),
+  } as unknown as Connection;
+  const source = new SolanaLogSource({
+    connection,
+    programId: PublicKey.default,
+    onObservation: async (observation) => { delivered.push(observation.signature); },
+  });
+
+  const result = await source.backfill({ untilSignature: "sig-checkpoint", maxSignatures: 3 });
+  assert.deepEqual(delivered, ["sig-old", "sig-mid", "sig-new"]);
+  assert.equal(signatureOptions?.until, "sig-checkpoint");
+  assert.equal(signatureOptions?.limit, 4);
+  assert.deepEqual(result, {
+    observed: 3,
+    oldestSignature: "sig-old",
+    newestSignature: "sig-new",
+    boundaryReached: true,
+  });
+});
+
+test("Solana backfill rejects gaps over its configured bound before delivery", async () => {
+  let delivered = 0;
+  const connection = {
+    getSignaturesForAddress: async () => [
+      { signature: "sig-new", slot: 2, blockTime: null, err: null, memo: null, confirmationStatus: "confirmed" },
+      { signature: "sig-old", slot: 1, blockTime: null, err: null, memo: null, confirmationStatus: "confirmed" },
+    ],
+  } as unknown as Connection;
+  const source = new SolanaLogSource({
+    connection,
+    programId: PublicKey.default,
+    onObservation: async () => { delivered++; },
+  });
+
+  await assert.rejects(source.backfill({ maxSignatures: 1 }), /exceeds maxSignatures/);
+  assert.equal(delivered, 0);
+});
+
+test("Solana backfill paginates to its checkpoint before delivering the whole range", async () => {
+  const delivered: string[] = [];
+  const requests: Array<{ before?: string; until?: string; limit?: number }> = [];
+  const newestFirst = Array.from({ length: 1_000 }, (_, index) => {
+    const slot = 1_000 - index;
+    return { signature: `sig-${slot}`, slot, blockTime: null, err: null, memo: null, confirmationStatus: "confirmed" };
+  }) as Awaited<ReturnType<Connection["getSignaturesForAddress"]>>;
+  const connection = {
+    getSignaturesForAddress: async (_programId: PublicKey, options: { before?: string; until?: string; limit?: number }) => {
+      requests.push(options);
+      return options.before
+        ? [{ signature: "sig-checkpoint", slot: 0, blockTime: null, err: null, memo: null, confirmationStatus: "confirmed" }]
+        : newestFirst;
+    },
+    getTransaction: async (signature: string) => ({
+      slot: Number(signature.slice(4)),
+      blockTime: null,
+      meta: { logMessages: [] },
+    }),
+  } as unknown as Connection;
+  const source = new SolanaLogSource({
+    connection,
+    programId: PublicKey.default,
+    onObservation: async (observation) => { delivered.push(observation.signature); },
+  });
+
+  const result = await source.backfill({ untilSignature: "sig-checkpoint", maxSignatures: 1_000 });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1]?.before, "sig-1");
+  assert.equal(requests[1]?.limit, 1);
+  assert.equal(delivered.length, 1_000);
+  assert.equal(delivered[0], "sig-1");
+  assert.equal(delivered.at(-1), "sig-1000");
+  assert.equal(result.boundaryReached, true);
+});

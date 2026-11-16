@@ -278,6 +278,23 @@ export interface RpcLogSourceOptions {
   onError?: (error: unknown, signature: string) => void | Promise<void>;
 }
 
+export interface SolanaBackfillOptions {
+  /** Known signature at the older edge of the gap. It must be visible to this RPC provider. */
+  untilSignature?: string;
+  /** Maximum buffered signatures for one chronological replay, from 1 through 10,000. */
+  maxSignatures?: number;
+}
+
+export interface SolanaBackfillResult {
+  observed: number;
+  oldestSignature: string | null;
+  newestSignature: string | null;
+  boundaryReached: boolean;
+}
+
+const MAX_SOLANA_BACKFILL_SIGNATURES = 10_000;
+const SOLANA_SIGNATURE_PAGE_SIZE = 1_000;
+
 /** RPC log source. It authenticates the subscribed program, but does not decode protocol events. */
 export class SolanaLogSource {
   private subscriptionId: number | undefined;
@@ -316,6 +333,84 @@ export class SolanaLogSource {
     if (this.subscriptionId === undefined) return;
     await this.options.connection.removeOnLogsListener(this.subscriptionId);
     this.subscriptionId = undefined;
+  }
+
+  /** Replay a bounded RPC range oldest-first; persist each observation idempotently before checkpointing. */
+  async backfill(options: SolanaBackfillOptions = {}): Promise<SolanaBackfillResult> {
+    const maxSignatures = options.maxSignatures ?? SOLANA_SIGNATURE_PAGE_SIZE;
+    if (!Number.isSafeInteger(maxSignatures) || maxSignatures < 1 || maxSignatures > MAX_SOLANA_BACKFILL_SIGNATURES) {
+      throw new RangeError(`maxSignatures must be an integer from 1 to ${MAX_SOLANA_BACKFILL_SIGNATURES}`);
+    }
+    if (options.untilSignature !== undefined && !options.untilSignature.trim()) {
+      throw new TypeError("untilSignature must not be empty");
+    }
+
+    const signatures = [] as Awaited<ReturnType<Connection["getSignaturesForAddress"]>>;
+    let before: string | undefined;
+    let boundaryReached = false;
+    let exhausted = false;
+    while (!boundaryReached && !exhausted) {
+      const limit = Math.min(SOLANA_SIGNATURE_PAGE_SIZE, maxSignatures + 1 - signatures.length);
+      const page = await this.options.connection.getSignaturesForAddress(
+        this.options.programId,
+        { ...(before ? { before } : {}), ...(options.untilSignature ? { until: options.untilSignature } : {}), limit },
+        this.options.commitment ?? "confirmed",
+      );
+      if (page.length === 0) {
+        exhausted = true;
+        break;
+      }
+
+      const boundaryIndex = options.untilSignature
+        ? page.findIndex(({ signature }) => signature === options.untilSignature)
+        : -1;
+      signatures.push(...(boundaryIndex === -1 ? page : page.slice(0, boundaryIndex)));
+      if (signatures.length > maxSignatures) {
+        throw new RangeError(`Solana backfill exceeds maxSignatures (${maxSignatures}); increase the bound or use an indexer`);
+      }
+      if (boundaryIndex !== -1) {
+        boundaryReached = true;
+      } else if (page.length < limit) {
+        exhausted = true;
+      } else {
+        const nextBefore = page.at(-1)!.signature;
+        if (nextBefore === before) throw new Error("Solana RPC backfill pagination made no progress");
+        before = nextBefore;
+      }
+    }
+
+    if (options.untilSignature && !boundaryReached) {
+      throw new Error(`Solana RPC backfill boundary was not found: ${options.untilSignature}`);
+    }
+
+    const chronological = [...signatures].reverse();
+    for (const status of chronological) {
+      const transaction = await this.options.connection.getTransaction(status.signature, {
+        commitment: this.options.commitment ?? "confirmed",
+        maxSupportedTransactionVersion: 1,
+      });
+      if (!transaction) throw new Error(`Solana transaction is unavailable at the configured commitment: ${status.signature}`);
+      if (transaction.slot !== status.slot) throw new Error(`Solana RPC returned inconsistent slots for ${status.signature}`);
+      await this.options.onObservation({
+        chain: "solana",
+        source: "rpc-logs",
+        sourceId: status.signature,
+        signature: status.signature,
+        slot: BigInt(status.slot),
+        blockTime: transaction.blockTime ?? status.blockTime ?? null,
+        programId: this.options.programId.toBase58(),
+        logs: transaction.meta?.logMessages ?? [],
+        sourceVerified: status.err === null,
+        receivedAt: new Date().toISOString(),
+      });
+    }
+
+    return {
+      observed: chronological.length,
+      oldestSignature: chronological[0]?.signature ?? null,
+      newestSignature: chronological.at(-1)?.signature ?? null,
+      boundaryReached: options.untilSignature ? boundaryReached : exhausted,
+    };
   }
 
   private async handle(logs: Logs): Promise<void> {
