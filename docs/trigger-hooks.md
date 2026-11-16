@@ -14,7 +14,7 @@ PostgresWakeQueue (at-least-once)
 planner → simulation → policy → operator approval → separate execution service
 ```
 
-The package supports Solana RPC log subscriptions, HMAC-signed webhook intake, an append-only PostgreSQL observation feed with compare-and-advance consumer checkpoints, persistent trigger claims, and a PostgreSQL wake queue. Protocol event decoding, chain backfill/reconciliation, checkpoint advancement after durable processing, and the agent runtime remain host responsibilities. `PostgresObservationStore` stores exact chain integers and supplies ordered replay. `PostgresDedupeStore` prevents concurrent duplicate trigger dispatch; `PostgresWakeQueue` persists the wake before the engine completes its claim. None of these tables is proof that a normalized lending event or LTV value is correct.
+The package supports Solana RPC log subscriptions, HMAC-signed webhook intake, an append-only PostgreSQL observation feed with compare-and-advance consumer checkpoints, persistent trigger claims, and a PostgreSQL wake queue. `SolanaLogSource.onError` reports RPC lookup or observation callback failures; hosts must alert and reconcile gaps because the source does not retry or backfill. Protocol event decoding, chain backfill/reconciliation, checkpoint advancement after durable processing, and the agent runtime remain host responsibilities. `PostgresObservationStore` stores exact chain integers and supplies ordered replay. `PostgresDedupeStore` prevents concurrent duplicate trigger dispatch; `PostgresWakeQueue` persists the wake before the engine completes its claim. None of these tables is proof that a normalized lending event or LTV value is correct.
 
 ## Configure what should alert
 

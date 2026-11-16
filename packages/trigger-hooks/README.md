@@ -199,7 +199,7 @@ for (const job of await queue.claimBatch(10)) {
 
 The host owns the worker loop, retry backoff, maximum-attempt/dead-letter policy, and observability. Keep its agent dispatcher and credentials off the transaction signer. `pruneCompleted(cutoff, limit)` removes only completed queue rows; coordinate queue and dedupe retention with the observer's replay window.
 
-The native source uses Solana's [WebSocket log subscription](https://solana.com/docs/rpc/websocket/logssubscribe) and fetches the transaction context at the configured commitment. Production hosts should reconcile gaps after reconnects and keep a durable cursor. Ethereum log subscriptions and Bitcoin block/transaction observation are not implemented here; consult the [chain integration map](../../docs/chain-integrations.md) before adding a source.
+The native source uses Solana's [WebSocket log subscription](https://solana.com/docs/rpc/websocket/logssubscribe) and fetches the transaction context at the configured commitment. Provide `onError(error, signature)` to capture RPC lookup or observation persistence failures; without it, the source emits a process warning. The callback reports failures but does not retry or fill gaps. Append observations to `PostgresObservationStore` from `onObservation`, then reconcile gaps after reconnects from a trusted RPC/indexer. Ethereum log subscriptions and Bitcoin block/transaction observation are not implemented here; consult the [chain integration map](../../docs/chain-integrations.md) before adding a source.
 
 ## Delivery and trust boundaries
 
