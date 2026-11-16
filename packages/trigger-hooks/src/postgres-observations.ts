@@ -44,7 +44,7 @@ export class PostgresObservationStore {
     validateObservationId(id);
     validateObservation(observation);
     const payload = encodeLosslessJson(observation);
-    const hash = recordHash(payload);
+    const hash = observationHash(observation);
     const inserted = await this.db.query(
       `WITH next_sequence AS (
         UPDATE agent_hook_observation_sequence SET last_sequence = last_sequence + 1
@@ -83,7 +83,7 @@ export class PostgresObservationStore {
     return result.rows.map((row) => {
       const observation = decodeLosslessJson<ChainObservation>(row.payload);
       validateObservation(observation);
-      if (recordHash(encodeLosslessJson(observation)) !== String(row.record_hash).trim()) {
+      if (observationHash(observation) !== String(row.record_hash).trim()) {
         throw new Error(`observation ${String(row.observation_id)} failed its content hash check`);
       }
       return { sequence: parseSequence(row.ingest_sequence), id: String(row.observation_id), observation };
@@ -139,4 +139,9 @@ function parseSequence(value: unknown): bigint {
 
 function recordHash(payload: string): string {
   return createHash("sha256").update(payload).digest("hex");
+}
+
+function observationHash(observation: ChainObservation): string {
+  const { receivedAt: _receivedAt, ...sourceContent } = observation;
+  return recordHash(encodeLosslessJson(sourceContent));
 }

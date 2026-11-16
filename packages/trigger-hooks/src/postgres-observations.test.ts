@@ -31,7 +31,10 @@ test("PostgreSQL observation feed is idempotent and preserves exact chain intege
 
   await feed.append("solana:mainnet:sig:0", observation);
   inserted = false;
-  await feed.append("solana:mainnet:sig:0", structuredClone(observation));
+  await feed.append("solana:mainnet:sig:0", {
+    ...structuredClone(observation),
+    receivedAt: "2026-11-16T12:01:00.000Z",
+  });
   await assert.rejects(feed.append("solana:mainnet:sig:0", { ...observation, slot: observation.slot + 1n }),
     ObservationIdConflictError);
 

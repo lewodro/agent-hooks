@@ -31,7 +31,10 @@ test("PostgreSQL observations support idempotent concurrent appends and ordered 
 
     const first = observation("sig-first", (1n << 53n) + 23n);
     await feedA.append("solana:mainnet:sig-first:0", first);
-    await feedB.append("solana:mainnet:sig-first:0", structuredClone(first));
+    await feedB.append("solana:mainnet:sig-first:0", {
+      ...structuredClone(first),
+      receivedAt: "2026-11-16T12:01:00.000Z",
+    });
     await assert.rejects(
       feedB.append("solana:mainnet:sig-first:0", observation("sig-first", first.slot + 1n)),
       ObservationIdConflictError,
