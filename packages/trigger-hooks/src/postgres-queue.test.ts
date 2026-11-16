@@ -23,7 +23,7 @@ test("PostgreSQL wake queue persists bigint observations and verifies duplicate 
       return { rows: [] };
     },
   };
-  const queue = new PostgresWakeQueue(db, { now: () => new Date("2026-11-16T12:00:00.000Z") });
+  const queue = new PostgresWakeQueue(db);
   const request = wakeRequest();
 
   await queue.wake(request);

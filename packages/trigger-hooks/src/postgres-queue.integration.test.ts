@@ -14,7 +14,6 @@ test("PostgreSQL wake queue is durable across workers and recovers expired lease
   const quotedSchema = `"${schema}"`;
   let poolA: Pool | undefined;
   let poolB: Pool | undefined;
-  let now = new Date("2026-11-16T12:00:00.000Z");
 
   try {
     await admin.query(`CREATE SCHEMA ${quotedSchema}`);
@@ -26,8 +25,8 @@ test("PostgreSQL wake queue is durable across workers and recovers expired lease
         return { rows: result.rows as Record<string, unknown>[] };
       },
     });
-    const queueA = new PostgresWakeQueue(executor(poolA), { leaseMilliseconds: 1_000, now: () => now });
-    const queueB = new PostgresWakeQueue(executor(poolB), { leaseMilliseconds: 1_000, now: () => now });
+    const queueA = new PostgresWakeQueue(executor(poolA), { leaseMilliseconds: 600 });
+    const queueB = new PostgresWakeQueue(executor(poolB), { leaseMilliseconds: 600 });
     await queueA.initialize();
 
     const request = wakeRequest();
@@ -45,22 +44,24 @@ test("PostgreSQL wake queue is durable across workers and recovers expired lease
     assert.equal(claims.flat().length, 1, "two pools have a single concurrent lease winner");
     assert.equal(firstOwner.observation.slot, request.observation.slot, "large slot is not rounded through JSONB");
 
-    now = new Date(now.getTime() + 1_001);
+    await wait(650);
+    assert.equal(await queueA.acknowledge(firstOwner.dedupeKey, firstOwner.leaseToken), false,
+      "expired worker cannot acknowledge before another worker reclaims the job");
     const [recovered] = await queueB.claimBatch(1);
     assert.ok(recovered);
     assert.notEqual(recovered.leaseToken, firstOwner.leaseToken);
     assert.equal(await queueA.acknowledge(firstOwner.dedupeKey, firstOwner.leaseToken), false,
       "expired worker cannot acknowledge a recovered job");
 
-    assert.equal(await queueB.retry(recovered.dedupeKey, recovered.leaseToken, new Error("temporary outage"), 50), true);
+    assert.equal(await queueB.retry(recovered.dedupeKey, recovered.leaseToken, new Error("temporary outage"), 100), true);
     assert.equal((await queueA.claimBatch(1)).length, 0, "retry backoff keeps the job unavailable");
-    now = new Date(now.getTime() + 51);
+    await wait(125);
     const [retried] = await queueA.claimBatch(1);
     assert.ok(retried);
     assert.equal(retried.attempt, 3);
     assert.equal(await queueA.acknowledge(retried.dedupeKey, retried.leaseToken), true);
     assert.equal((await queueB.claimBatch(1)).length, 0, "acknowledged job is not delivered again");
-    assert.equal(await queueA.pruneCompleted(new Date(now.getTime() + 1), 10), 1);
+    assert.equal(await queueA.pruneCompleted(new Date(Date.now() + 1_000), 10), 1);
   } finally {
     await poolA?.end();
     await poolB?.end();
@@ -85,4 +86,8 @@ function wakeRequest(): WakeRequest {
     },
     dedupeKey: "liquidation-watch:sig-queue-1:listener-a",
   };
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }

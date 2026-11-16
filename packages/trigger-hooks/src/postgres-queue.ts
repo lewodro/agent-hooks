@@ -5,7 +5,6 @@ import type { TriggerPostgreSqlExecutor } from "./postgres-dedupe.js";
 
 export interface PostgresWakeQueueOptions {
   leaseMilliseconds?: number;
-  now?: () => Date;
 }
 
 export interface LeasedWakeRequest extends WakeRequest {
@@ -16,11 +15,9 @@ export interface LeasedWakeRequest extends WakeRequest {
 /** A durable at-least-once queue for wakes; it never grants transaction authority. */
 export class PostgresWakeQueue implements WakeDispatcher {
   private readonly leaseMilliseconds: number;
-  private readonly now: () => Date;
 
   constructor(private readonly db: TriggerPostgreSqlExecutor, options: PostgresWakeQueueOptions = {}) {
     this.leaseMilliseconds = options.leaseMilliseconds ?? 60_000;
-    this.now = options.now ?? (() => new Date());
     if (!Number.isSafeInteger(this.leaseMilliseconds) || this.leaseMilliseconds < 1 || this.leaseMilliseconds > 86_400_000) {
       throw new RangeError("wake queue lease must be between 1 ms and 24 hours");
     }
@@ -34,7 +31,7 @@ export class PostgresWakeQueue implements WakeDispatcher {
       payload_hash CHAR(64) NOT NULL,
       payload JSONB NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      available_at TIMESTAMPTZ NOT NULL,
+      available_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
       lease_token UUID,
       lease_expires_at TIMESTAMPTZ,
@@ -54,11 +51,11 @@ export class PostgresWakeQueue implements WakeDispatcher {
     const payloadHash = hash(payload);
     const inserted = await this.db.query(
       `INSERT INTO agent_hook_wake_queue
-        (dedupe_key, trigger_id, payload_hash, payload, available_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5)
+        (dedupe_key, trigger_id, payload_hash, payload)
+       VALUES ($1, $2, $3, $4::jsonb)
        ON CONFLICT (dedupe_key) DO NOTHING
        RETURNING dedupe_key`,
-      [request.dedupeKey, request.trigger.id, payloadHash, payload, this.validNow()],
+      [request.dedupeKey, request.trigger.id, payloadHash, payload],
     );
     if (inserted.rows.length > 0) return;
 
@@ -76,22 +73,22 @@ export class PostgresWakeQueue implements WakeDispatcher {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw new RangeError("wake queue batch size must be between 1 and 100");
     }
-    const now = this.validNow();
     const token = randomUUID();
-    const expiresAt = new Date(now.getTime() + this.leaseMilliseconds);
     const result = await this.db.query(
       `WITH ready AS (
         SELECT dedupe_key FROM agent_hook_wake_queue
-        WHERE completed_at IS NULL AND available_at <= $1
-          AND (lease_expires_at IS NULL OR lease_expires_at <= $1)
+        WHERE completed_at IS NULL AND available_at <= now()
+          AND (lease_expires_at IS NULL OR lease_expires_at <= now())
         ORDER BY available_at, created_at, dedupe_key
-        LIMIT $2 FOR UPDATE SKIP LOCKED
+        LIMIT $1 FOR UPDATE SKIP LOCKED
       )
       UPDATE agent_hook_wake_queue AS queue SET
-        lease_token = $3, lease_expires_at = $4, attempt_count = attempt_count + 1
+        lease_token = $2,
+        lease_expires_at = now() + ($3::double precision * interval '1 millisecond'),
+        attempt_count = attempt_count + 1
       FROM ready WHERE queue.dedupe_key = ready.dedupe_key
       RETURNING queue.dedupe_key, queue.payload, queue.attempt_count`,
-      [now, limit, token, expiresAt],
+      [limit, token, this.leaseMilliseconds],
     );
     return result.rows.map((row) => ({
       ...decodeRequest(row.payload),
@@ -103,10 +100,10 @@ export class PostgresWakeQueue implements WakeDispatcher {
   /** Complete only a job still held by this worker's lease token. */
   async acknowledge(dedupeKey: string, leaseToken: string): Promise<boolean> {
     const result = await this.db.query(
-      `UPDATE agent_hook_wake_queue SET completed_at = $3, lease_token = NULL, lease_expires_at = NULL
-       WHERE dedupe_key = $1 AND lease_token = $2 AND completed_at IS NULL
+      `UPDATE agent_hook_wake_queue SET completed_at = now(), lease_token = NULL, lease_expires_at = NULL
+       WHERE dedupe_key = $1 AND lease_token = $2 AND lease_expires_at > now() AND completed_at IS NULL
        RETURNING dedupe_key`,
-      [dedupeKey, leaseToken, this.validNow()],
+      [dedupeKey, leaseToken],
     );
     return result.rows.length > 0;
   }
@@ -117,13 +114,13 @@ export class PostgresWakeQueue implements WakeDispatcher {
       throw new RangeError("wake queue retry delay must be between 0 ms and 24 hours");
     }
     const message = (error instanceof Error ? error.message : String(error)).slice(0, 1_000);
-    const now = this.validNow();
     const result = await this.db.query(
-      `UPDATE agent_hook_wake_queue SET available_at = $3, lease_token = NULL,
-        lease_expires_at = NULL, last_error = $4
-       WHERE dedupe_key = $1 AND lease_token = $2 AND completed_at IS NULL
+      `UPDATE agent_hook_wake_queue SET
+        available_at = now() + ($3::double precision * interval '1 millisecond'),
+        lease_token = NULL, lease_expires_at = NULL, last_error = $4
+       WHERE dedupe_key = $1 AND lease_token = $2 AND lease_expires_at > now() AND completed_at IS NULL
        RETURNING dedupe_key`,
-      [dedupeKey, leaseToken, new Date(now.getTime() + delayMilliseconds), message],
+      [dedupeKey, leaseToken, delayMilliseconds, message],
     );
     return result.rows.length > 0;
   }
@@ -145,11 +142,6 @@ export class PostgresWakeQueue implements WakeDispatcher {
     return result.rows.length;
   }
 
-  private validNow(): Date {
-    const now = this.now();
-    if (!Number.isFinite(now.getTime())) throw new TypeError("wake queue clock must return a valid date");
-    return now;
-  }
 }
 
 function validateDedupeKey(key: string): void {
