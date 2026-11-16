@@ -131,7 +131,7 @@ The separate `agent-hooks-executor` composition registry remains an early protot
 | `@agent-hooks/marginfi-adapter` | Marginfi event and market normalization | SDK and hook-runtime |
 | `@agent-hooks/kamino-adapter` | Kamino Lend event and market normalization | SDK and hook-runtime |
 | `@agent-hooks/solend-adapter` | Solend event and market normalization | SDK and hook-runtime |
-| `@agent-hooks/trigger-hooks` | Solana log/webhook ingress, append-only PostgreSQL observation replay with per-consumer checkpoints, deterministic trigger matching, dedupe claims, and durable multi-worker wake queue | RPC/indexer source, protocol decoders and backfill, cursor advancement, supervised workers, agent host |
+| `@agent-hooks/trigger-hooks` | Solana log/webhook ingress, bounded RPC history backfill, append-only PostgreSQL observation replay with per-consumer checkpoints, deterministic trigger matching, dedupe claims, and durable multi-worker wake queue | RPC source selection, protocol decoders, checkpoint advancement, supervised workers, agent host |
 | `@agent-hooks/cli` | Create, inspect, simulate, and print deployment plans | SDK and agent-runtime |
 | `agent-hooks-vscode` (`packages/vscode-extension`) | Composition visualization, simulation, and deployment-plan tooling | SDK |
 

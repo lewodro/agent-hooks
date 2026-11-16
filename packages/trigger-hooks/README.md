@@ -174,7 +174,7 @@ for (const record of await observations.readAfter(cursor, 100)) {
 }
 ```
 
-The store persists one compare-and-advance cursor per consumer and prevents a cursor moving beyond the committed feed. Advance it only after each observation has been durably handled. Replay remains at-least-once if a worker fails after the side effect but before checkpointing, so consumers should use `TriggerEngine`'s dedupe store and an idempotent queue. The live WebSocket source does not backfill disconnect gaps; reconcile from a trusted RPC/indexer before treating the feed as complete.
+The store persists one compare-and-advance cursor per consumer and prevents a cursor moving beyond the committed feed. Advance it only after each observation has been durably handled. Replay remains at-least-once if a worker fails after the side effect but before checkpointing, so consumers should use `TriggerEngine`'s dedupe store and an idempotent queue.
 
 For persistent atomic claims, inject `PostgresDedupeStore` with an application-owned PostgreSQL pool and call `initialize()` from a controlled migration step. Incomplete claims expire after five minutes by default; successful deliveries remain deduplicated until explicitly pruned. `pruneRetained(cutoff, limit)` is an operational retention choice: set the cutoff beyond the source replay/backfill horizon.
 
@@ -199,7 +199,16 @@ for (const job of await queue.claimBatch(10)) {
 
 The host owns the worker loop, retry backoff, maximum-attempt/dead-letter policy, and observability. Keep its agent dispatcher and credentials off the transaction signer. `pruneCompleted(cutoff, limit)` removes only completed queue rows; coordinate queue and dedupe retention with the observer's replay window.
 
-The native source uses Solana's [WebSocket log subscription](https://solana.com/docs/rpc/websocket/logssubscribe) and fetches the transaction context at the configured commitment. Provide `onError(error, signature)` to capture RPC lookup or observation persistence failures; without it, the source emits a process warning. The callback reports failures but does not retry or fill gaps. Append observations to `PostgresObservationStore` from `onObservation`, then reconcile gaps after reconnects from a trusted RPC/indexer. Ethereum log subscriptions and Bitcoin block/transaction observation are not implemented here; consult the [chain integration map](../../docs/chain-integrations.md) before adding a source.
+The native source uses Solana's [WebSocket log subscription](https://solana.com/docs/rpc/websocket/logssubscribe) and fetches the transaction context at the configured commitment. Provide `onError(error, signature)` to capture live RPC lookup or observation persistence failures; without it, the source emits a process warning. The callback reports failures but does not retry or reconnect automatically.
+
+For operator-managed recovery, `SolanaLogSource.backfill()` reads a bounded range from [getSignaturesForAddress](https://solana.com/docs/rpc/http/getsignaturesforaddress), fetches each transaction with support for transaction version 1, and emits the range oldest-first. Pass the last durably handled signature as `untilSignature`; the call verifies that checkpoint is visible before delivering any observations. It rejects gaps above `maxSignatures` (maximum 10,000) before delivery. If `onObservation` fails after some records were written, retry the same range and make persistence idempotent. The source does not detect disconnects or serialize a live listener with a backfill; the host owns reconnect detection, range selection, deduplication, and checkpoint advancement. Ethereum log subscriptions and Bitcoin block/transaction observation are not implemented here; consult the [chain integration map](../../docs/chain-integrations.md) before adding a source.
+
+```ts
+const replay = await source.backfill({ untilSignature: lastStoredSignature, maxSignatures: 5_000 });
+if (replay.newestSignature) {
+  // Advance the host's source cursor only after every observation has been persisted.
+}
+```
 
 ## Delivery and trust boundaries
 
