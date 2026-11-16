@@ -22,4 +22,6 @@ agent-hooks agent plan --objective "Review SOL-USDC liquidation hooks" --json
 
 `agent-hooks deploy` is plan-only by design — actually running `anchor deploy` requires the operator to confirm the keypair pubkey and balance.
 
+`agent-hooks create hook` writes a TypeScript `HookSpec` registry descriptor. Set its deployed `programId` and add the exported value to a `Composition`; this does not generate executable policy code. Implement policy behavior in a Rust hook/runtime or an Anchor program, then build and deploy it through the operator's normal review flow. `agent-hooks simulate` currently runs the bundled standard-hook composition, not arbitrary descriptors.
+
 `--fingerprint` prints the SHA-256 identity of the canonical proposal body. Persist that value with an authenticated operator approval before an application-owned transaction service considers a mutation. The CLI never signs, sends, or approves transactions.
