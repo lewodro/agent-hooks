@@ -46,6 +46,47 @@ test("PostgreSQL observation feed is idempotent and preserves exact chain intege
   await assert.rejects(feed.readAfter(0n, 501), /page size/);
 });
 
+test("observation consumer checkpoints compare-and-advance within the committed feed", async () => {
+  const cursors = new Map<string, bigint>();
+  const highWater = 9n;
+  const db: TriggerPostgreSqlExecutor = {
+    query: async (sql, parameters = []) => {
+      const consumerId = String(parameters[0]);
+      if (sql.includes("SELECT last_sequence FROM agent_hook_observation_cursors")) {
+        const cursor = cursors.get(consumerId);
+        return { rows: cursor === undefined ? [] : [{ last_sequence: cursor.toString() }] };
+      }
+      if (sql.includes("UPDATE agent_hook_observation_cursors")) {
+        const expected = BigInt(String(parameters[1]));
+        const next = BigInt(String(parameters[2]));
+        if (cursors.get(consumerId) === expected && next <= highWater) {
+          cursors.set(consumerId, next);
+          return { rows: [{ last_sequence: next.toString() }] };
+        }
+        return { rows: [] };
+      }
+      if (sql.includes("INSERT INTO agent_hook_observation_cursors")) {
+        const next = BigInt(String(parameters[1]));
+        if (!cursors.has(consumerId) && next <= highWater) {
+          cursors.set(consumerId, next);
+          return { rows: [{ last_sequence: next.toString() }] };
+        }
+      }
+      return { rows: [] };
+    },
+  };
+  const feed = new PostgresObservationStore(db);
+
+  assert.equal(await feed.getCursor("planner:one"), 0n);
+  assert.equal(await feed.advanceCursor("planner:one", 0n, 3n), true);
+  assert.equal(await feed.getCursor("planner:one"), 3n);
+  assert.equal(await feed.advanceCursor("planner:one", 0n, 4n), false, "stale expected cursor cannot overwrite progress");
+  assert.equal(await feed.advanceCursor("planner:one", 3n, 10n), false, "cursor cannot advance beyond committed observations");
+  assert.equal(await feed.advanceCursor("planner:one", 3n, 9n), true);
+  await assert.rejects(feed.advanceCursor("planner:one", 9n, 9n), /greater than expected/);
+  await assert.rejects(feed.getCursor("unsafe id"), /consumer ID/);
+});
+
 function sampleObservation(): ChainObservation {
   const slot = (1n << 53n) + 19n;
   return {

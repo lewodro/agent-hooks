@@ -31,6 +31,11 @@ export class PostgresObservationStore {
       singleton SMALLINT PRIMARY KEY CHECK (singleton = 1),
       last_sequence BIGINT NOT NULL CHECK (last_sequence >= 0)
     )`);
+    await this.db.query(`CREATE TABLE IF NOT EXISTS agent_hook_observation_cursors (
+      consumer_id TEXT PRIMARY KEY CHECK (char_length(consumer_id) BETWEEN 1 AND 128),
+      last_sequence BIGINT NOT NULL CHECK (last_sequence >= 0),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
     await this.db.query(`INSERT INTO agent_hook_observation_sequence (singleton, last_sequence)
       VALUES (1, 0) ON CONFLICT (singleton) DO NOTHING`);
     await this.db.query(`CREATE UNIQUE INDEX IF NOT EXISTS agent_hook_observations_sequence_idx
@@ -89,6 +94,45 @@ export class PostgresObservationStore {
       return { sequence: parseSequence(row.ingest_sequence), id: String(row.observation_id), observation };
     });
   }
+
+  /** Read a consumer's durable checkpoint; a new consumer starts before sequence zero. */
+  async getCursor(consumerId: string): Promise<bigint> {
+    validateConsumerId(consumerId);
+    const result = await this.db.query(
+      "SELECT last_sequence FROM agent_hook_observation_cursors WHERE consumer_id = $1",
+      [consumerId],
+    );
+    const value = result.rows[0]?.last_sequence;
+    return value === undefined ? 0n : parseCursor(value);
+  }
+
+  /** Compare-and-advance a consumer checkpoint after its page has been durably processed. */
+  async advanceCursor(consumerId: string, expected: bigint, next: bigint): Promise<boolean> {
+    validateConsumerId(consumerId);
+    validateCursorValue(expected);
+    validateCursorValue(next);
+    if (next <= expected) throw new RangeError("next observation cursor must be greater than expected");
+
+    const updated = await this.db.query(
+      `UPDATE agent_hook_observation_cursors SET last_sequence = $3, updated_at = now()
+       WHERE consumer_id = $1 AND last_sequence = $2
+         AND $3 <= (SELECT COALESCE(MAX(ingest_sequence), 0) FROM agent_hook_observations)
+       RETURNING last_sequence`,
+      [consumerId, expected.toString(), next.toString()],
+    );
+    if (updated.rows.length > 0) return true;
+    if (expected !== 0n) return false;
+
+    const inserted = await this.db.query(
+      `INSERT INTO agent_hook_observation_cursors (consumer_id, last_sequence)
+       SELECT $1, $2
+       WHERE $2 <= (SELECT COALESCE(MAX(ingest_sequence), 0) FROM agent_hook_observations)
+       ON CONFLICT (consumer_id) DO NOTHING
+       RETURNING last_sequence`,
+      [consumerId, next.toString()],
+    );
+    return inserted.rows.length > 0;
+  }
 }
 
 export class ObservationIdConflictError extends Error {
@@ -101,6 +145,12 @@ export class ObservationIdConflictError extends Error {
 function validateObservationId(id: string): void {
   if (typeof id !== "string" || id.length < 1 || id.length > 512 || id.includes("\0")) {
     throw new RangeError("observation ID must contain 1-512 characters without NUL bytes");
+  }
+}
+
+function validateConsumerId(id: string): void {
+  if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) {
+    throw new RangeError("observation consumer ID must contain 1-128 safe characters");
   }
 }
 
@@ -135,6 +185,19 @@ function parseSequence(value: unknown): bigint {
   const sequence = BigInt(value);
   if (sequence < 1n) throw new RangeError("stored observation sequence must be positive");
   return sequence;
+}
+
+function validateCursorValue(cursor: bigint): void {
+  if (typeof cursor !== "bigint" || cursor < 0n) throw new RangeError("observation cursor must be a non-negative bigint");
+}
+
+function parseCursor(value: unknown): bigint {
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") {
+    throw new TypeError("stored observation cursor is invalid");
+  }
+  const cursor = BigInt(value);
+  if (cursor < 0n) throw new RangeError("stored observation cursor cannot be negative");
+  return cursor;
 }
 
 function recordHash(payload: string): string {
