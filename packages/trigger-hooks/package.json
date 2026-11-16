@@ -29,7 +29,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test --import tsx src/**/*.test.ts",
-    "test:postgres": "tsc -p tsconfig.json && node --test dist/postgres-dedupe.integration.test.js dist/postgres-queue.integration.test.js",
+    "test:postgres": "tsc -p tsconfig.json && node --test dist/postgres-dedupe.integration.test.js dist/postgres-queue.integration.test.js dist/postgres-observations.integration.test.js",
     "prepack": "pnpm run test && pnpm run build",
     "pack:check": "npm pack --dry-run"
   },
