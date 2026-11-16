@@ -149,12 +149,33 @@ await engine.ingest(verifiedObservation);
 
 For persistent atomic claims, inject `PostgresDedupeStore` with an application-owned PostgreSQL pool and call `initialize()` from a controlled migration step. Incomplete claims expire after five minutes by default; successful deliveries remain deduplicated until explicitly pruned. `pruneRetained(cutoff, limit)` is an operational retention choice: set the cutoff beyond the source replay/backfill horizon.
 
+For durable delivery, use `PostgresWakeQueue` as the engine dispatcher. Apply its additive schema from a controlled migration, then let worker processes lease jobs. PostgreSQL time drives lease and retry deadlines, avoiding worker clock skew. The queue preserves exact `bigint` fields, rejects a reused dedupe key with changed content, and delivers at least once; a worker crash after the remote agent accepts a wake can still cause a repeat after lease expiry.
+
+```ts
+import { PostgresDedupeStore, PostgresWakeQueue, TriggerEngine } from "@agent-hooks/trigger-hooks";
+
+const queue = new PostgresWakeQueue(applicationPool);
+await queue.initialize(); // Run from a controlled migration step.
+const engine = new TriggerEngine({ triggers, dispatcher: queue, dedupe: new PostgresDedupeStore(applicationPool) });
+
+for (const job of await queue.claimBatch(10)) {
+  try {
+    await agentHostDispatcher.wake(job);
+    await queue.acknowledge(job.dedupeKey, job.leaseToken);
+  } catch (error) {
+    await queue.retry(job.dedupeKey, job.leaseToken, error, retryDelayMs(job.attempt));
+  }
+}
+```
+
+The host owns the worker loop, retry backoff, maximum-attempt/dead-letter policy, and observability. Keep its agent dispatcher and credentials off the transaction signer. `pruneCompleted(cutoff, limit)` removes only completed queue rows; coordinate queue and dedupe retention with the observer's replay window.
+
 The native source uses Solana's [WebSocket log subscription](https://solana.com/docs/rpc/websocket/logssubscribe) and fetches the transaction context at the configured commitment. Production hosts should reconcile gaps after reconnects and keep a durable cursor. Ethereum log subscriptions and Bitcoin block/transaction observation are not implemented here; consult the [chain integration map](../../docs/chain-integrations.md) before adding a source.
 
 ## Delivery and trust boundaries
 
 - Delivery is at-least-once, not exactly-once. A failed dispatch releases its dedupe claim so the host can retry; the receiving worker must be idempotent.
-- `MemoryDedupeStore` is process-local and volatile. `PostgresDedupeStore` supplies atomic expiring claims, but it is not an event queue or source cursor. Production still requires durable observation replay, queued delivery, retry/dead-letter policy, monitoring, and idempotent receiver behavior. A crash after the receiver accepts a wake but before the claim is marked complete can cause a duplicate after lease expiry.
+- `MemoryDedupeStore` is process-local and volatile. `PostgresDedupeStore` supplies atomic expiring claims; `PostgresWakeQueue` supplies durable leases, acknowledgement, retry scheduling, and completed-row cleanup. Neither is a source cursor or chain observation log. Production still requires replay/reconciliation, a host worker, retry/dead-letter policy, monitoring, and idempotent receiver behavior.
 - HMAC authenticates payload integrity between parties that share the secret; it does not establish source-chain truth. Validate RPC/indexer results and decode protocol events before creating trusted observations.
 - Endpoint validation: dispatchers require HTTPS except for `localhost`, `127.0.0.1`, `::1` and `[::1]`. They send `redirect: "error"`, so a 3xx response fails the wake instead of being followed to another host, and an empty bearer token or HMAC secret is rejected when the dispatcher is created rather than silently sending an unsigned wake.
 - A wake asks an agent to inspect an event. Keep the agent's analysis tools separate from signing authority; proposal, simulation, policy, human approval, and transaction execution belong in separately controlled services.

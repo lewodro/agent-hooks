@@ -69,7 +69,7 @@ Choose what should wake your agent with configurable category, network, asset, s
                                        └── propose allow / reject / bounded effects
 
  Trigger Hooks: host-verified observation ──> trigger match ──> agent wake
- Today: RPC/webhook ingress and dispatch adapters exist; decoding, durable queue, and protocol hook CPI are host/integration work.
+ Today: Solana RPC/webhook ingress, PostgreSQL claims, and a durable PostgreSQL wake queue exist; protocol decoding, source replay, and protocol hook CPI remain integration work.
 ```
 
 The loop is continuous: observe an event, evaluate deterministic guards, record the later outcome, retrieve relevant experience, and propose the next version. Model output is never itself an execution guardrail.
@@ -131,7 +131,7 @@ The separate `agent-hooks-executor` composition registry remains an early protot
 | `@agent-hooks/marginfi-adapter` | Marginfi event and market normalization | SDK and hook-runtime |
 | `@agent-hooks/kamino-adapter` | Kamino Lend event and market normalization | SDK and hook-runtime |
 | `@agent-hooks/solend-adapter` | Solend event and market normalization | SDK and hook-runtime |
-| `@agent-hooks/trigger-hooks` | Solana log/webhook ingress, trigger matching, and agent wake boundary | RPC/indexer source, protocol decoders, agent queue |
+| `@agent-hooks/trigger-hooks` | Solana log/webhook ingress, deterministic trigger matching, PostgreSQL dedupe claims, and durable multi-worker wake queue | RPC/indexer source, protocol decoders, supervised queue workers, agent host |
 | `@agent-hooks/cli` | Create, inspect, simulate, and print deployment plans | SDK and agent-runtime |
 | `agent-hooks-vscode` (`packages/vscode-extension`) | Composition visualization, simulation, and deployment-plan tooling | SDK |
 

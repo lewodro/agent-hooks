@@ -12,7 +12,7 @@ agent wake queue (at-least-once)
 planner → simulation → policy → operator approval → separate execution service
 ```
 
-The first package implementation supports Solana RPC log subscriptions and HMAC-signed webhook intake. It intentionally leaves protocol event decoding, durable source cursors, queue delivery, and the agent runtime to the host application. `PostgresDedupeStore` provides persistent atomic trigger claims, but a claim table is not an observation log or delivery queue. A log subscription is not proof that a normalized lending event or LTV value is correct.
+The package supports Solana RPC log subscriptions, HMAC-signed webhook intake, persistent PostgreSQL trigger claims, and a PostgreSQL wake queue. Protocol event decoding, durable source cursors/reconciliation, and the agent runtime remain host responsibilities. `PostgresDedupeStore` prevents concurrent duplicate trigger dispatch; `PostgresWakeQueue` persists the wake before the engine completes its claim. Neither table is an observation log, and a log subscription is not proof that a normalized lending event or LTV value is correct.
 
 ## Configure what should alert
 
@@ -109,12 +109,12 @@ const engine = new TriggerEngine({
 await engine.ingest(verifiedObservation);
 ```
 
-`MemoryDedupeStore` is the default and is only suitable for a single process with ephemeral state (for example, a prototype). PostgreSQL claims prevent concurrent duplicate dispatch and recover abandoned claims after lease expiry, but wake delivery is still at-least-once. The receiver should persist the request before acknowledging it and deduplicate by `x-agent-hooks-delivery`; durable source cursors, queues, retries, and dead-letter handling remain host responsibilities. The `dispatcher` variable above is selected from the adapter-specific examples.
+`MemoryDedupeStore` is the default and is only suitable for a single process with ephemeral state (for example, a prototype). `PostgresDedupeStore` prevents concurrent duplicate dispatch; `PostgresWakeQueue` persists wakes and lets multiple workers lease, acknowledge, and schedule retries. Queue delivery is at-least-once: a worker crash after a remote host accepts a wake but before acknowledgement can create a duplicate. The downstream receiver must be idempotent. The host still owns source cursors and reconciliation, worker supervision, retry backoff, dead-letter policy, and monitoring. The `dispatcher` variable above is selected from the adapter-specific examples.
 
 ## Production checklist
 
 - Use a durable source cursor and a chain-qualified atomic dedupe key such as `trigger_id + network + transaction_id + event_index`.
 - Reconcile RPC notifications with fetched, confirmed/finalized transactions and validate program IDs, account ownership, instruction discriminators, and event indexes.
 - Add protocol-specific decoders for Marginfi, Kamino, Solend, whale transfers, and DAO proposal accounts.
-- Put the wake request on a durable queue with retry, dead-letter handling, rate limits, and idempotent agent runs.
+- Operate the PostgreSQL wake queue with a supervised worker, bounded retry backoff, a maximum-attempt/dead-letter policy, rate limits, and idempotent agent runs.
 - Keep private keys in a separate transaction service. A trigger can create a proposal; it must not silently sign or broadcast.
