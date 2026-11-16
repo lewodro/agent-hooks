@@ -159,13 +159,22 @@ await observations.append(
   observation,
 );
 
+const consumerId = "harbor-trigger-worker";
+let cursor = await observations.getCursor(consumerId);
 for (const record of await observations.readAfter(cursor, 100)) {
-  await engine.ingest(record.observation); // Use PostgresWakeQueue as dispatcher for durable delivery.
-  await saveCursor(record.sequence); // Advance only after processing has durably succeeded.
+  if (record.observation.sourceVerified) {
+    await engine.ingest(record.observation); // Use PostgresWakeQueue as dispatcher for durable delivery.
+  } else {
+    await recordUnverifiedForReview(record); // Never send unverified observations to the trigger engine.
+  }
+  if (!await observations.advanceCursor(consumerId, cursor, record.sequence)) {
+    throw new Error("another worker advanced this consumer cursor");
+  }
+  cursor = record.sequence;
 }
 ```
 
-Persist each consumer cursor in host-owned storage. An observation feed replay is at-least-once, so consumers should use `TriggerEngine`'s dedupe store and an idempotent queue. The live WebSocket source does not backfill disconnect gaps; reconcile from a trusted RPC/indexer before treating the feed as complete.
+The store persists one compare-and-advance cursor per consumer and prevents a cursor moving beyond the committed feed. Advance it only after each observation has been durably handled. Replay remains at-least-once if a worker fails after the side effect but before checkpointing, so consumers should use `TriggerEngine`'s dedupe store and an idempotent queue. The live WebSocket source does not backfill disconnect gaps; reconcile from a trusted RPC/indexer before treating the feed as complete.
 
 For persistent atomic claims, inject `PostgresDedupeStore` with an application-owned PostgreSQL pool and call `initialize()` from a controlled migration step. Incomplete claims expire after five minutes by default; successful deliveries remain deduplicated until explicitly pruned. `pruneRetained(cutoff, limit)` is an operational retention choice: set the cutoff beyond the source replay/backfill horizon.
 

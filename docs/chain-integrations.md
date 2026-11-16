@@ -4,7 +4,7 @@ Agent Hooks is built for crypto-native agents, but chain support is adapter-spec
 
 | Network | In-repository capability | Current boundary |
 | --- | --- | --- |
-| Solana | RPC/webhook observation intake, PostgreSQL observation replay and wake queue, normalized finance alerts, Anchor policy example, wallet-reviewed SPL mint proposal | Protocol decoding, source backfill, and consumer cursors remain host work. |
+| Solana | RPC/webhook observation intake, PostgreSQL observation replay with per-consumer checkpoints and wake queue, normalized finance alerts, Anchor policy example, wallet-reviewed SPL mint proposal | Protocol decoding, source backfill, and checkpoint advancement after processing remain host work. |
 | Ethereum / EVM | No native listener or EVM contract hook in this repository | A host would need an EVM log reader, finality/reorg handling, and a chain-specific event adapter. |
 | Bitcoin | No native listener, script watcher, or transaction builder | A host would need a Bitcoin node/indexer adapter and UTXO-specific policy/execution design. |
 

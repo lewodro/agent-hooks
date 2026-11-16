@@ -69,12 +69,12 @@ Choose what should wake your agent with configurable category, network, asset, s
                                        └── propose allow / reject / bounded effects
 
  Trigger Hooks: host-verified observation ──> trigger match ──> agent wake
- Today: Solana RPC/webhook ingress, PostgreSQL observation replay, trigger claims, and a durable wake queue exist; protocol decoding, RPC backfill, consumer offsets, and protocol hook CPI remain host integration work.
+ Today: Solana RPC/webhook ingress, PostgreSQL observation replay and consumer checkpoints, trigger claims, and a durable wake queue exist; protocol decoding, RPC backfill, cursor advancement policy, and protocol hook CPI remain host integration work.
 ```
 
 The loop is continuous: observe an event, evaluate deterministic guards, record the later outcome, retrieve relevant experience, and propose the next version. Model output is never itself an execution guardrail.
 
-For on-chain-to-agent activation, [`@agent-hooks/trigger-hooks`](packages/trigger-hooks/README.md) provides Solana RPC log subscriptions, HMAC-signed webhook verification, deterministic predicates, an ordered PostgreSQL observation feed, dedupe claims, and a durable at-least-once wake queue. The host still owns protocol decoding, RPC/indexer backfill, consumer offsets, worker supervision, dead-letter policy, signing, and broadcasting. See the [integration and deployment guide](docs/trigger-hooks.md) for current capabilities and limitations.
+For on-chain-to-agent activation, [`@agent-hooks/trigger-hooks`](packages/trigger-hooks/README.md) provides Solana RPC log subscriptions, HMAC-signed webhook verification, deterministic predicates, an ordered PostgreSQL observation feed with per-consumer checkpoints, dedupe claims, and a durable at-least-once wake queue. The host still owns protocol decoding, RPC/indexer backfill, cursor advancement after processing, worker supervision, dead-letter policy, signing, and broadcasting. See the [integration and deployment guide](docs/trigger-hooks.md) for current capabilities and limitations.
 
 An agent can submit a fingerprinted Solana token-launch request through the Rust Trigger Service. After a separate reviewer approves it, the TypeScript launch helper can assemble a fixed-supply SPL mint transaction and pass it to a connected wallet for explicit human signature. This v1 does not create a liquidity pool, trade, or register metadata on-chain; no signing keys are exposed to the agent. See the [launch proposal and wallet guide](packages/trigger-hooks/README.md#agent-authored-token-launch-proposals).
 
@@ -131,7 +131,7 @@ The separate `agent-hooks-executor` composition registry remains an early protot
 | `@agent-hooks/marginfi-adapter` | Marginfi event and market normalization | SDK and hook-runtime |
 | `@agent-hooks/kamino-adapter` | Kamino Lend event and market normalization | SDK and hook-runtime |
 | `@agent-hooks/solend-adapter` | Solend event and market normalization | SDK and hook-runtime |
-| `@agent-hooks/trigger-hooks` | Solana log/webhook ingress, append-only PostgreSQL observation replay, deterministic trigger matching, dedupe claims, and durable multi-worker wake queue | RPC/indexer source, protocol decoders and backfill, consumer cursors, supervised workers, agent host |
+| `@agent-hooks/trigger-hooks` | Solana log/webhook ingress, append-only PostgreSQL observation replay with per-consumer checkpoints, deterministic trigger matching, dedupe claims, and durable multi-worker wake queue | RPC/indexer source, protocol decoders and backfill, cursor advancement, supervised workers, agent host |
 | `@agent-hooks/cli` | Create, inspect, simulate, and print deployment plans | SDK and agent-runtime |
 | `agent-hooks-vscode` (`packages/vscode-extension`) | Composition visualization, simulation, and deployment-plan tooling | SDK |
 
