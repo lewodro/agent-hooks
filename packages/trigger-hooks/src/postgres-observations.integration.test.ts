@@ -133,6 +133,7 @@ test("Solana RPC backfill persists chronological observations idempotently in Po
     const source = new SolanaLogSource({
       connection,
       programId: PublicKey.default,
+      sourceId: "solana:mainnet:program",
       onObservation: (item) => store.append(`solana:${item.signature}`, item),
     });
 

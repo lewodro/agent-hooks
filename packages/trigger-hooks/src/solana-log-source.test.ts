@@ -24,6 +24,7 @@ test("Solana log source reports durable observation failures through onError", a
   const source = new SolanaLogSource({
     connection,
     programId: PublicKey.default,
+    sourceId: "solana:mainnet-beta:program",
     onObservation: async () => { throw new Error("postgres unavailable"); },
     onError: async (error, signature) => {
       observedErrors.push({ error, signature });
@@ -43,6 +44,7 @@ test("Solana log source reports durable observation failures through onError", a
 
 test("Solana backfill buffers a bounded gap and delivers observations oldest first", async () => {
   const delivered: string[] = [];
+  const sourceIds: string[] = [];
   let signatureOptions: { before?: string; until?: string; limit?: number } | undefined;
   const page = [
     { signature: "sig-new", slot: 30, blockTime: 3, err: null, memo: null, confirmationStatus: "finalized" },
@@ -65,11 +67,16 @@ test("Solana backfill buffers a bounded gap and delivers observations oldest fir
   const source = new SolanaLogSource({
     connection,
     programId: PublicKey.default,
-    onObservation: async (observation) => { delivered.push(observation.signature); },
+    sourceId: "solana:mainnet-beta:program",
+    onObservation: async (observation) => {
+      delivered.push(observation.signature);
+      sourceIds.push(observation.sourceId);
+    },
   });
 
   const result = await source.backfill({ untilSignature: "sig-checkpoint", maxSignatures: 3 });
   assert.deepEqual(delivered, ["sig-old", "sig-mid", "sig-new"]);
+  assert.deepEqual(sourceIds, Array(3).fill("solana:mainnet-beta:program"));
   assert.equal(signatureOptions?.until, "sig-checkpoint");
   assert.equal(signatureOptions?.limit, 4);
   assert.deepEqual(result, {
@@ -78,6 +85,17 @@ test("Solana backfill buffers a bounded gap and delivers observations oldest fir
     newestSignature: "sig-new",
     newestSlot: 30n,
   });
+});
+
+test("Solana source requires a stable cursor-compatible feed identity", () => {
+  for (const sourceId of ["../unsafe", "", null]) {
+    assert.throws(() => new SolanaLogSource({
+      connection: {} as Connection,
+      programId: PublicKey.default,
+      sourceId: sourceId as string,
+      onObservation: async () => undefined,
+    }), /source ID/);
+  }
 });
 
 test("Solana backfill rejects gaps over its configured bound before delivery", async () => {
@@ -91,6 +109,7 @@ test("Solana backfill rejects gaps over its configured bound before delivery", a
   const source = new SolanaLogSource({
     connection,
     programId: PublicKey.default,
+    sourceId: "solana:mainnet-beta:program",
     onObservation: async () => { delivered++; },
   });
 
@@ -121,6 +140,7 @@ test("Solana backfill paginates to its checkpoint before delivering the whole ra
   const source = new SolanaLogSource({
     connection,
     programId: PublicKey.default,
+    sourceId: "solana:mainnet-beta:program",
     onObservation: async (observation) => { delivered.push(observation.signature); },
   });
 

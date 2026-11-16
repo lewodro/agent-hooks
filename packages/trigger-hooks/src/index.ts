@@ -273,6 +273,8 @@ function matchesMetric(condition: NumericMetricCondition, metrics: FinanceAlertC
 export interface RpcLogSourceOptions {
   connection: Connection;
   programId: PublicKey;
+  /** Stable identity for this network/program/RPC feed; use the same value for its PostgreSQL cursor. */
+  sourceId: string;
   commitment?: Finality;
   onObservation: (observation: ChainObservation) => Promise<void>;
   onError?: (error: unknown, signature: string) => void | Promise<void>;
@@ -299,7 +301,11 @@ const SOLANA_SIGNATURE_PAGE_SIZE = 1_000;
 export class SolanaLogSource {
   private subscriptionId: number | undefined;
 
-  constructor(private readonly options: RpcLogSourceOptions) {}
+  constructor(private readonly options: RpcLogSourceOptions) {
+    if (typeof options.sourceId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(options.sourceId)) {
+      throw new RangeError("Solana log source ID must contain 1-128 safe characters");
+    }
+  }
 
   async start(): Promise<number> {
     if (this.subscriptionId !== undefined) return this.subscriptionId;
@@ -394,7 +400,7 @@ export class SolanaLogSource {
       await this.options.onObservation({
         chain: "solana",
         source: "rpc-logs",
-        sourceId: status.signature,
+        sourceId: this.options.sourceId,
         signature: status.signature,
         slot: BigInt(status.slot),
         blockTime: transaction.blockTime ?? status.blockTime ?? null,
@@ -421,7 +427,7 @@ export class SolanaLogSource {
     await this.options.onObservation({
       chain: "solana",
       source: "rpc-logs",
-      sourceId: logs.signature,
+      sourceId: this.options.sourceId,
       signature: logs.signature,
       slot: BigInt(slot?.slot ?? 0),
       blockTime: slot?.blockTime ?? null,
