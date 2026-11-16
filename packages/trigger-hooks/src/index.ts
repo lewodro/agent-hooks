@@ -6,6 +6,8 @@ export { PostgresDedupeStore } from "./postgres-dedupe.js";
 export type { PostgresDedupeStoreOptions, TriggerPostgreSqlExecutor } from "./postgres-dedupe.js";
 export { PostgresWakeQueue } from "./postgres-queue.js";
 export type { LeasedWakeRequest, PostgresWakeQueueOptions } from "./postgres-queue.js";
+export { ObservationIdConflictError, PostgresObservationStore } from "./postgres-observations.js";
+export type { SequencedObservation } from "./postgres-observations.js";
 
 export { createOpenClawDispatcher, formatWakeText } from "./openclaw.js";
 export type { OpenClawDispatcherOptions } from "./openclaw.js";

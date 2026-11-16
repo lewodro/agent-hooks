@@ -1,0 +1,142 @@
+import { createHash } from "node:crypto";
+
+import type { ChainObservation } from "./index.js";
+import type { TriggerPostgreSqlExecutor } from "./postgres-dedupe.js";
+import { decodeLosslessJson, encodeLosslessJson } from "./lossless-json.js";
+
+export interface SequencedObservation {
+  sequence: bigint;
+  id: string;
+  observation: ChainObservation;
+}
+
+/** PostgreSQL append-only feed for verified and unverified Solana source observations. */
+export class PostgresObservationStore {
+  constructor(private readonly db: TriggerPostgreSqlExecutor) {}
+
+  /** Create the additive feed schema from a controlled migration step. */
+  async initialize(): Promise<void> {
+    await this.db.query(`CREATE TABLE IF NOT EXISTS agent_hook_observations (
+      observation_id TEXT PRIMARY KEY CHECK (char_length(observation_id) BETWEEN 1 AND 512),
+      ingest_sequence BIGINT NOT NULL,
+      record_hash CHAR(64) NOT NULL,
+      received_at TIMESTAMPTZ NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('rpc-logs', 'webhook')),
+      signature TEXT NOT NULL,
+      slot NUMERIC NOT NULL CHECK (slot >= 0),
+      source_verified BOOLEAN NOT NULL,
+      payload JSONB NOT NULL
+    )`);
+    await this.db.query(`CREATE TABLE IF NOT EXISTS agent_hook_observation_sequence (
+      singleton SMALLINT PRIMARY KEY CHECK (singleton = 1),
+      last_sequence BIGINT NOT NULL CHECK (last_sequence >= 0)
+    )`);
+    await this.db.query(`INSERT INTO agent_hook_observation_sequence (singleton, last_sequence)
+      VALUES (1, 0) ON CONFLICT (singleton) DO NOTHING`);
+    await this.db.query(`CREATE UNIQUE INDEX IF NOT EXISTS agent_hook_observations_sequence_idx
+      ON agent_hook_observations (ingest_sequence)`);
+    await this.db.query(`CREATE INDEX IF NOT EXISTS agent_hook_observations_slot_idx
+      ON agent_hook_observations (slot, observation_id)`);
+  }
+
+  /** Append once by caller-supplied chain/source/event identity. */
+  async append(id: string, observation: ChainObservation): Promise<void> {
+    validateObservationId(id);
+    validateObservation(observation);
+    const payload = encodeLosslessJson(observation);
+    const hash = recordHash(payload);
+    const inserted = await this.db.query(
+      `WITH next_sequence AS (
+        UPDATE agent_hook_observation_sequence SET last_sequence = last_sequence + 1
+        WHERE singleton = 1 RETURNING last_sequence
+      )
+      INSERT INTO agent_hook_observations (
+        observation_id, ingest_sequence, record_hash, received_at, source,
+        signature, slot, source_verified, payload
+      ) SELECT $1, next_sequence.last_sequence, $2, $3, $4, $5, $6, $7, $8::jsonb
+      FROM next_sequence
+      ON CONFLICT (observation_id) DO NOTHING
+      RETURNING observation_id`,
+      [id, hash, observation.receivedAt, observation.source, observation.signature,
+        observation.slot.toString(), observation.sourceVerified, payload],
+    );
+    if (inserted.rows.length > 0) return;
+
+    const existing = await this.db.query(
+      "SELECT record_hash FROM agent_hook_observations WHERE observation_id = $1",
+      [id],
+    );
+    const storedHash = existing.rows[0]?.record_hash;
+    if (typeof storedHash !== "string") throw new Error(`observation ${id} conflicted but could not be read back`);
+    if (storedHash.trim() !== hash) throw new ObservationIdConflictError(id);
+  }
+
+  /** Read a bounded, commit-ordered page; persist the cursor only after processing succeeds. */
+  async readAfter(cursor: bigint, limit = 100): Promise<SequencedObservation[]> {
+    validateCursor(cursor, limit);
+    const result = await this.db.query(
+      `SELECT ingest_sequence, observation_id, record_hash, payload
+       FROM agent_hook_observations WHERE ingest_sequence > $1
+       ORDER BY ingest_sequence ASC LIMIT $2`,
+      [cursor.toString(), limit],
+    );
+    return result.rows.map((row) => {
+      const observation = decodeLosslessJson<ChainObservation>(row.payload);
+      validateObservation(observation);
+      if (recordHash(encodeLosslessJson(observation)) !== String(row.record_hash).trim()) {
+        throw new Error(`observation ${String(row.observation_id)} failed its content hash check`);
+      }
+      return { sequence: parseSequence(row.ingest_sequence), id: String(row.observation_id), observation };
+    });
+  }
+}
+
+export class ObservationIdConflictError extends Error {
+  constructor(readonly observationId: string) {
+    super(`observation ${observationId} already exists with different content`);
+    this.name = "ObservationIdConflictError";
+  }
+}
+
+function validateObservationId(id: string): void {
+  if (typeof id !== "string" || id.length < 1 || id.length > 512 || id.includes("\0")) {
+    throw new RangeError("observation ID must contain 1-512 characters without NUL bytes");
+  }
+}
+
+function validateObservation(observation: ChainObservation): void {
+  if (!observation || observation.chain !== "solana") throw new TypeError("observation feed currently supports Solana observations only");
+  if (observation.source !== "rpc-logs" && observation.source !== "webhook") throw new TypeError("observation source is invalid");
+  if (typeof observation.sourceId !== "string" || !observation.sourceId.trim() || observation.sourceId.length > 256 || observation.sourceId.includes("\0")) {
+    throw new TypeError("observation sourceId must contain 1-256 characters without NUL bytes");
+  }
+  if (typeof observation.signature !== "string" || !observation.signature.trim() || observation.signature.length > 128) {
+    throw new TypeError("observation signature must contain 1-128 characters");
+  }
+  if (typeof observation.slot !== "bigint" || observation.slot < 0n) throw new TypeError("observation slot must be an unsigned bigint");
+  if (typeof observation.programId !== "string" || !observation.programId.trim() || observation.programId.length > 64) {
+    throw new TypeError("observation programId must contain 1-64 characters");
+  }
+  if (typeof observation.sourceVerified !== "boolean") throw new TypeError("observation sourceVerified must be boolean");
+  if (typeof observation.receivedAt !== "string" || !Number.isFinite(Date.parse(observation.receivedAt))) {
+    throw new TypeError("observation receivedAt must be a valid date");
+  }
+}
+
+function validateCursor(cursor: bigint, limit: number): void {
+  if (typeof cursor !== "bigint" || cursor < 0n) throw new RangeError("observation cursor must be a non-negative bigint");
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError("observation page size must be between 1 and 500");
+}
+
+function parseSequence(value: unknown): bigint {
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") {
+    throw new TypeError("stored observation sequence is invalid");
+  }
+  const sequence = BigInt(value);
+  if (sequence < 1n) throw new RangeError("stored observation sequence must be positive");
+  return sequence;
+}
+
+function recordHash(payload: string): string {
+  return createHash("sha256").update(payload).digest("hex");
+}
