@@ -87,6 +87,51 @@ test("observation consumer checkpoints compare-and-advance within the committed 
   await assert.rejects(feed.getCursor("unsafe id"), /consumer ID/);
 });
 
+test("Solana source checkpoints use signature-and-slot compare-and-advance", async () => {
+  const cursors = new Map<string, { signature: string; slot: string }>();
+  const db: TriggerPostgreSqlExecutor = {
+    query: async (sql, parameters = []) => {
+      const sourceId = String(parameters[0]);
+      if (sql.includes("SELECT signature, slot FROM agent_hook_solana_source_cursors")) {
+        const cursor = cursors.get(sourceId);
+        return { rows: cursor ? [cursor] : [] };
+      }
+      if (sql.includes("UPDATE agent_hook_solana_source_cursors")) {
+        const current = cursors.get(sourceId);
+        if (current?.signature === String(parameters[1]) && current.slot === String(parameters[4])) {
+          const cursor = { signature: String(parameters[2]), slot: String(parameters[3]) };
+          cursors.set(sourceId, cursor);
+          return { rows: [cursor] };
+        }
+        return { rows: [] };
+      }
+      if (sql.includes("INSERT INTO agent_hook_solana_source_cursors")) {
+        if (cursors.has(sourceId)) return { rows: [] };
+        const cursor = { signature: String(parameters[1]), slot: String(parameters[2]) };
+        cursors.set(sourceId, cursor);
+        return { rows: [cursor] };
+      }
+      return { rows: [] };
+    },
+  };
+  const feed = new PostgresObservationStore(db);
+  const first = { signature: "sig-1", slot: 100n };
+  const next = { signature: "sig-2", slot: 101n };
+
+  assert.equal(await feed.getSolanaSourceCursor("solana:mainnet:program"), undefined);
+  assert.equal(await feed.advanceSolanaSourceCursor("solana:mainnet:program", undefined, first), true);
+  assert.deepEqual(await feed.getSolanaSourceCursor("solana:mainnet:program"), first);
+  assert.equal(await feed.advanceSolanaSourceCursor("solana:mainnet:program", undefined, next), false,
+    "a concurrent initializer cannot replace the existing source cursor");
+  assert.equal(await feed.advanceSolanaSourceCursor("solana:mainnet:program", first, next), true);
+  assert.equal(await feed.advanceSolanaSourceCursor("solana:mainnet:program", first, { signature: "sig-3", slot: 102n }), false,
+    "a stale source cursor cannot overwrite progress");
+  await assert.rejects(
+    feed.advanceSolanaSourceCursor("solana:mainnet:program", next, { signature: "sig-old", slot: 100n }),
+    /cannot move backwards/,
+  );
+});
+
 function sampleObservation(): ChainObservation {
   const slot = (1n << 53n) + 19n;
   return {

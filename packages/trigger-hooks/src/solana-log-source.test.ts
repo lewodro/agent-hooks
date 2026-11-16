@@ -76,6 +76,7 @@ test("Solana backfill buffers a bounded gap and delivers observations oldest fir
     observed: 3,
     oldestSignature: "sig-old",
     newestSignature: "sig-new",
+    newestSlot: 30n,
   });
 });
 

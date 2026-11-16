@@ -30,6 +30,20 @@ test("PostgreSQL observations support idempotent concurrent appends and ordered 
     const feedB = new PostgresObservationStore(executor(poolB));
     await feedA.initialize();
 
+    const sourceCursor = { signature: "sig-source-1", slot: 80n };
+    assert.equal(await feedA.advanceSolanaSourceCursor("solana:mainnet:program", undefined, sourceCursor), true);
+    const nextSourceCursors = [
+      { signature: "sig-source-2", slot: 81n },
+      { signature: "sig-source-3", slot: 82n },
+    ] as const;
+    const sourceCursorRaces = await Promise.all([
+      feedA.advanceSolanaSourceCursor("solana:mainnet:program", sourceCursor, nextSourceCursors[0]),
+      feedB.advanceSolanaSourceCursor("solana:mainnet:program", sourceCursor, nextSourceCursors[1]),
+    ]);
+    assert.equal(sourceCursorRaces.filter(Boolean).length, 1, "only one worker can move the shared source cursor");
+    const storedSourceCursor = await feedA.getSolanaSourceCursor("solana:mainnet:program");
+    assert.ok(nextSourceCursors.some((cursor) => cursor.signature === storedSourceCursor?.signature));
+
     const first = observation("sig-first", (1n << 53n) + 23n);
     await feedA.append("solana:mainnet:sig-first:0", first);
     await feedB.append("solana:mainnet:sig-first:0", {

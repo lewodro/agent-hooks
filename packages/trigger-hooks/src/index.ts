@@ -7,7 +7,7 @@ export type { PostgresDedupeStoreOptions, TriggerPostgreSqlExecutor } from "./po
 export { PostgresWakeQueue } from "./postgres-queue.js";
 export type { LeasedWakeRequest, PostgresWakeQueueOptions } from "./postgres-queue.js";
 export { ObservationIdConflictError, PostgresObservationStore } from "./postgres-observations.js";
-export type { SequencedObservation } from "./postgres-observations.js";
+export type { SequencedObservation, SolanaSourceCursor } from "./postgres-observations.js";
 
 export { createOpenClawDispatcher, formatWakeText } from "./openclaw.js";
 export type { OpenClawDispatcherOptions } from "./openclaw.js";
@@ -289,6 +289,7 @@ export interface SolanaBackfillResult {
   observed: number;
   oldestSignature: string | null;
   newestSignature: string | null;
+  newestSlot: bigint | null;
 }
 
 const MAX_SOLANA_BACKFILL_SIGNATURES = 10_000;
@@ -408,6 +409,7 @@ export class SolanaLogSource {
       observed: chronological.length,
       oldestSignature: chronological[0]?.signature ?? null,
       newestSignature: chronological.at(-1)?.signature ?? null,
+      newestSlot: chronological.length ? BigInt(chronological.at(-1)!.slot) : null,
     };
   }
 

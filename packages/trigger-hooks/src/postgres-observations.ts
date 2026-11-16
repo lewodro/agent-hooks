@@ -10,6 +10,11 @@ export interface SequencedObservation {
   observation: ChainObservation;
 }
 
+export interface SolanaSourceCursor {
+  signature: string;
+  slot: bigint;
+}
+
 /** PostgreSQL append-only feed for verified and unverified Solana source observations. */
 export class PostgresObservationStore {
   constructor(private readonly db: TriggerPostgreSqlExecutor) {}
@@ -34,6 +39,12 @@ export class PostgresObservationStore {
     await this.db.query(`CREATE TABLE IF NOT EXISTS agent_hook_observation_cursors (
       consumer_id TEXT PRIMARY KEY CHECK (char_length(consumer_id) BETWEEN 1 AND 128),
       last_sequence BIGINT NOT NULL CHECK (last_sequence >= 0),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+    await this.db.query(`CREATE TABLE IF NOT EXISTS agent_hook_solana_source_cursors (
+      source_id TEXT PRIMARY KEY CHECK (char_length(source_id) BETWEEN 1 AND 128),
+      signature TEXT NOT NULL CHECK (char_length(signature) BETWEEN 1 AND 128),
+      slot NUMERIC NOT NULL CHECK (slot >= 0),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`);
     await this.db.query(`INSERT INTO agent_hook_observation_sequence (singleton, last_sequence)
@@ -133,6 +144,53 @@ export class PostgresObservationStore {
     );
     return inserted.rows.length > 0;
   }
+
+  /** Read the last source signature durably handled for one Solana listener identity. */
+  async getSolanaSourceCursor(sourceId: string): Promise<SolanaSourceCursor | undefined> {
+    validateSourceId(sourceId);
+    const result = await this.db.query(
+      "SELECT signature, slot FROM agent_hook_solana_source_cursors WHERE source_id = $1",
+      [sourceId],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    const cursor = { signature: String(row.signature), slot: parseCursor(row.slot) };
+    validateSolanaSourceCursor(cursor);
+    return cursor;
+  }
+
+  /** Compare-and-advance a source checkpoint after its observations are durably appended. */
+  async advanceSolanaSourceCursor(
+    sourceId: string,
+    expected: SolanaSourceCursor | undefined,
+    next: SolanaSourceCursor,
+  ): Promise<boolean> {
+    validateSourceId(sourceId);
+    validateSolanaSourceCursor(next);
+    if (expected) {
+      validateSolanaSourceCursor(expected);
+      if (next.signature === expected.signature) throw new RangeError("next source signature must differ from expected");
+      if (next.slot < expected.slot) throw new RangeError("next source slot cannot move backwards");
+    }
+
+    if (expected) {
+      const updated = await this.db.query(
+        `UPDATE agent_hook_solana_source_cursors
+         SET signature = $3, slot = $4, updated_at = now()
+         WHERE source_id = $1 AND signature = $2 AND slot = $5
+         RETURNING signature`,
+        [sourceId, expected.signature, next.signature, next.slot.toString(), expected.slot.toString()],
+      );
+      return updated.rows.length > 0;
+    }
+
+    const inserted = await this.db.query(
+      `INSERT INTO agent_hook_solana_source_cursors (source_id, signature, slot)
+       VALUES ($1, $2, $3) ON CONFLICT (source_id) DO NOTHING RETURNING signature`,
+      [sourceId, next.signature, next.slot.toString()],
+    );
+    return inserted.rows.length > 0;
+  }
 }
 
 export class ObservationIdConflictError extends Error {
@@ -151,6 +209,22 @@ function validateObservationId(id: string): void {
 function validateConsumerId(id: string): void {
   if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) {
     throw new RangeError("observation consumer ID must contain 1-128 safe characters");
+  }
+}
+
+function validateSourceId(id: string): void {
+  if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) {
+    throw new RangeError("Solana source ID must contain 1-128 safe characters");
+  }
+}
+
+function validateSolanaSourceCursor(cursor: SolanaSourceCursor): void {
+  if (!cursor || typeof cursor.signature !== "string" || !cursor.signature.trim()
+    || cursor.signature.length > 128 || cursor.signature.includes("\0")) {
+    throw new TypeError("Solana source signature must contain 1-128 characters without NUL bytes");
+  }
+  if (typeof cursor.slot !== "bigint" || cursor.slot < 0n) {
+    throw new RangeError("Solana source slot must be a non-negative bigint");
   }
 }
 
