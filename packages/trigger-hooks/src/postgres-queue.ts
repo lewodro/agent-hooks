@@ -159,9 +159,17 @@ function validateDedupeKey(key: string): void {
 }
 
 function encodeRequest(request: WakeRequest): string {
-  return JSON.stringify(request, (_key, value: unknown) =>
-    typeof value === "bigint" ? { $agentHooksBigInt: value.toString() } : value,
-  );
+  return JSON.stringify(canonicalize(request));
+}
+
+function canonicalize(value: unknown): unknown {
+  if (typeof value === "bigint") return { $agentHooksBigInt: value.toString() };
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => [key, canonicalize(item)]));
+  }
+  return value;
 }
 
 function decodeRequest(value: unknown): WakeRequest {
