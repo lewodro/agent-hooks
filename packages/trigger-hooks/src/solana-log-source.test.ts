@@ -6,6 +6,7 @@ import { SolanaLogSource } from "./index.js";
 
 test("Solana log source reports durable observation failures through onError", async () => {
   let deliverLogs: ((logs: Logs) => void) | undefined;
+  let transactionOptions: Parameters<Connection["getTransaction"]>[1] | undefined;
   const observedErrors: Array<{ error: unknown; signature: string }> = [];
   let resolveError!: (value: { error: unknown; signature: string }) => void;
   const errorReceived = new Promise<{ error: unknown; signature: string }>((resolve) => { resolveError = resolve; });
@@ -14,7 +15,10 @@ test("Solana log source reports durable observation failures through onError", a
       deliverLogs = callback;
       return 17;
     },
-    getTransaction: async () => ({ slot: 42, blockTime: 1_700_000_000 }),
+    getTransaction: async (_signature: string, options: Parameters<Connection["getTransaction"]>[1]) => {
+      transactionOptions = options;
+      return { slot: 42, blockTime: 1_700_000_000 };
+    },
     removeOnLogsListener: async () => undefined,
   } as unknown as Connection;
   const source = new SolanaLogSource({
@@ -33,5 +37,6 @@ test("Solana log source reports durable observation failures through onError", a
   assert.equal(result.signature, "sig-persist-failure");
   assert.match(String(result.error), /postgres unavailable/);
   assert.equal(observedErrors.length, 1);
+  assert.equal(transactionOptions?.maxSupportedTransactionVersion, 1);
   await source.stop();
 });

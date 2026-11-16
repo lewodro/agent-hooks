@@ -321,7 +321,7 @@ export class SolanaLogSource {
   private async handle(logs: Logs): Promise<void> {
     const slot = await this.options.connection.getTransaction(logs.signature, {
       commitment: this.options.commitment ?? "confirmed",
-      maxSupportedTransactionVersion: 0,
+      maxSupportedTransactionVersion: 1,
     });
     await this.options.onObservation({
       chain: "solana",
