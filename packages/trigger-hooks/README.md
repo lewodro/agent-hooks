@@ -149,6 +149,8 @@ await engine.ingest(verifiedObservation);
 
 For durable observation replay, pass a stable, chain-qualified event ID to `PostgresObservationStore.append(id, observation)`. Its ordered `readAfter(cursor, limit)` pages preserve exact slot/oracle integers and reject an ID reused for changed source content. Replays may update `receivedAt` without creating a content conflict. The store preserves the host's `sourceVerified` flag; it does not establish chain truth or fetch gaps from an RPC/indexer.
 
+The observation feed cursor (`getCursor`) belongs to one downstream consumer and advances by committed database sequence. The Solana source cursor (`getSolanaSourceCursor`) belongs to one listener identity and advances by chain signature/slot after source recovery. Keep them separate: one RPC observation stream can serve multiple independent agents.
+
 ```ts
 import { PostgresObservationStore } from "@agent-hooks/trigger-hooks";
 
@@ -204,9 +206,15 @@ The native source uses Solana's [WebSocket log subscription](https://solana.com/
 For operator-managed recovery, `SolanaLogSource.backfill()` reads a bounded range from [getSignaturesForAddress](https://solana.com/docs/rpc/http/getsignaturesforaddress), fetches each transaction with support for transaction version 1, and emits the range oldest-first. Pass the last durably handled signature as `untilSignature`; the call verifies that checkpoint is visible before delivering any observations. It rejects gaps above `maxSignatures` (maximum 10,000) before delivery. If `onObservation` fails after some records were written, retry the same range and make persistence idempotent. The source does not detect disconnects or serialize a live listener with a backfill; the host owns reconnect detection, range selection, deduplication, and checkpoint advancement. Ethereum log subscriptions and Bitcoin block/transaction observation are not implemented here; consult the [chain integration map](../../docs/chain-integrations.md) before adding a source.
 
 ```ts
-const replay = await source.backfill({ untilSignature: lastStoredSignature, maxSignatures: 5_000 });
-if (replay.newestSignature) {
-  // Advance the host's source cursor only after every observation has been persisted.
+const sourceId = `solana:mainnet-beta:${programId}`;
+const previous = await observations.getSolanaSourceCursor(sourceId);
+const replay = await source.backfill({ untilSignature: previous?.signature, maxSignatures: 5_000 });
+if (replay.newestSignature && replay.newestSlot !== null) {
+  const advanced = await observations.advanceSolanaSourceCursor(sourceId, previous, {
+    signature: replay.newestSignature,
+    slot: replay.newestSlot,
+  });
+  if (!advanced) throw new Error("another recovery worker advanced the source cursor");
 }
 ```
 

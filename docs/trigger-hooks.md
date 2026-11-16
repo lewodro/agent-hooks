@@ -18,6 +18,8 @@ The package supports Solana RPC log subscriptions, bounded signature-history bac
 
 `SolanaLogSource.backfill({ untilSignature, maxSignatures })` retrieves address signatures newest-first, confirms the supplied older checkpoint is visible, then fetches transactions and emits the bounded range oldest-first. It fails before delivery if the range exceeds the configured bound or the checkpoint is unavailable. The callback can still fail after a partial durable write, so append observations idempotently and retry the same signature range. This is a recovery primitive, not automatic WebSocket reconnect supervision; the host owns the source cursor and must not advance it before durable handling completes.
 
+`PostgresObservationStore.getSolanaSourceCursor()` and `advanceSolanaSourceCursor()` persist a source-level signature/slot checkpoint with compare-and-advance semantics. This checkpoint is separate from `getCursor()` / `advanceCursor()`, which tracks each consumer's database replay sequence. After `backfill()` returns, advance the source cursor only if all observations were appended successfully; a competing worker makes the compare-and-advance return `false`.
+
 ## Configure what should alert
 
 Each `TriggerDefinition` is an alert rule. Combine any of these filters; configured conditions are ANDed, while multiple values within category/network/asset lists are alternatives:
