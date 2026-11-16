@@ -71,6 +71,80 @@ export class PostgresWakeQueue implements WakeDispatcher {
     }
   }
 
+  /** Lease a bounded batch; SKIP LOCKED lets independent workers proceed concurrently. */
+  async claimBatch(limit = 10): Promise<readonly LeasedWakeRequest[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new RangeError("wake queue batch size must be between 1 and 100");
+    }
+    const now = this.validNow();
+    const token = randomUUID();
+    const expiresAt = new Date(now.getTime() + this.leaseMilliseconds);
+    const result = await this.db.query(
+      `WITH ready AS (
+        SELECT dedupe_key FROM agent_hook_wake_queue
+        WHERE completed_at IS NULL AND available_at <= $1
+          AND (lease_expires_at IS NULL OR lease_expires_at <= $1)
+        ORDER BY available_at, created_at, dedupe_key
+        LIMIT $2 FOR UPDATE SKIP LOCKED
+      )
+      UPDATE agent_hook_wake_queue AS queue SET
+        lease_token = $3, lease_expires_at = $4, attempt_count = attempt_count + 1
+      FROM ready WHERE queue.dedupe_key = ready.dedupe_key
+      RETURNING queue.dedupe_key, queue.payload, queue.attempt_count`,
+      [now, limit, token, expiresAt],
+    );
+    return result.rows.map((row) => ({
+      ...decodeRequest(row.payload),
+      leaseToken: token,
+      attempt: Number(row.attempt_count),
+    }));
+  }
+
+  /** Complete only a job still held by this worker's lease token. */
+  async acknowledge(dedupeKey: string, leaseToken: string): Promise<boolean> {
+    const result = await this.db.query(
+      `UPDATE agent_hook_wake_queue SET completed_at = $3, lease_token = NULL, lease_expires_at = NULL
+       WHERE dedupe_key = $1 AND lease_token = $2 AND completed_at IS NULL
+       RETURNING dedupe_key`,
+      [dedupeKey, leaseToken, this.validNow()],
+    );
+    return result.rows.length > 0;
+  }
+
+  /** Schedule a failed delivery for retry; callers choose their backoff policy. */
+  async retry(dedupeKey: string, leaseToken: string, error: unknown, delayMilliseconds = 0): Promise<boolean> {
+    if (!Number.isSafeInteger(delayMilliseconds) || delayMilliseconds < 0 || delayMilliseconds > 86_400_000) {
+      throw new RangeError("wake queue retry delay must be between 0 ms and 24 hours");
+    }
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 1_000);
+    const now = this.validNow();
+    const result = await this.db.query(
+      `UPDATE agent_hook_wake_queue SET available_at = $3, lease_token = NULL,
+        lease_expires_at = NULL, last_error = $4
+       WHERE dedupe_key = $1 AND lease_token = $2 AND completed_at IS NULL
+       RETURNING dedupe_key`,
+      [dedupeKey, leaseToken, new Date(now.getTime() + delayMilliseconds), message],
+    );
+    return result.rows.length > 0;
+  }
+
+  /** Retention only removes completed jobs; pending and leased work is preserved. */
+  async pruneCompleted(before: Date, limit = 500): Promise<number> {
+    if (!Number.isFinite(before.getTime())) throw new TypeError("wake queue cutoff must be a valid date");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) {
+      throw new RangeError("wake queue prune limit must be between 1 and 10000");
+    }
+    const result = await this.db.query(
+      `WITH old_jobs AS (
+        SELECT dedupe_key FROM agent_hook_wake_queue WHERE completed_at <= $1
+        ORDER BY completed_at LIMIT $2
+      ) DELETE FROM agent_hook_wake_queue AS queue USING old_jobs
+        WHERE queue.dedupe_key = old_jobs.dedupe_key RETURNING queue.dedupe_key`,
+      [before, limit],
+    );
+    return result.rows.length;
+  }
+
   private validNow(): Date {
     const now = this.now();
     if (!Number.isFinite(now.getTime())) throw new TypeError("wake queue clock must return a valid date");
@@ -88,6 +162,22 @@ function encodeRequest(request: WakeRequest): string {
   return JSON.stringify(request, (_key, value: unknown) =>
     typeof value === "bigint" ? { $agentHooksBigInt: value.toString() } : value,
   );
+}
+
+function decodeRequest(value: unknown): WakeRequest {
+  const parsed = typeof value === "string" ? JSON.parse(value) as unknown : value;
+  const decoded = JSON.parse(JSON.stringify(parsed), (_key, item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const fields = Object.entries(item);
+    if (fields.length !== 1 || fields[0]?.[0] !== "$agentHooksBigInt") return item;
+    const digits = fields[0][1];
+    if (typeof digits !== "string" || !/^(0|[1-9]\d*)$/.test(digits)) throw new Error("wake queue contains an invalid bigint");
+    return BigInt(digits);
+  }) as WakeRequest;
+  if (!decoded || typeof decoded.dedupeKey !== "string" || !decoded.trigger || !decoded.observation) {
+    throw new Error("wake queue contains an invalid request payload");
+  }
+  return decoded;
 }
 
 function hash(payload: string): string {
