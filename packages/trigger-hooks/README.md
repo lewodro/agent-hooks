@@ -147,6 +147,26 @@ await engine.ingest(verifiedObservation);
 
 `TriggerEngine` rejects observations unless `sourceVerified` is true, checks deterministic predicates, and uses the injected dedupe store before calling the dispatcher. The boolean is an assertion supplied by the host—not a cryptographic proof. `SolanaLogSource` filters logs for a subscribed program but does not decode Marginfi/Kamino/Solend events or independently verify account ownership, whale transfer meaning, or DAO proposal state.
 
+For durable observation replay, pass a stable, chain-qualified event ID to `PostgresObservationStore.append(id, observation)`. Its ordered `readAfter(cursor, limit)` pages preserve exact slot/oracle integers and reject an ID reused for changed source content. Replays may update `receivedAt` without creating a content conflict. The store preserves the host's `sourceVerified` flag; it does not establish chain truth or fetch gaps from an RPC/indexer.
+
+```ts
+import { PostgresObservationStore } from "@agent-hooks/trigger-hooks";
+
+const observations = new PostgresObservationStore(applicationPool);
+await observations.initialize(); // Run from a controlled migration step.
+await observations.append(
+  `solana:mainnet-beta:${observation.source}:${observation.signature}:${observation.programId}`,
+  observation,
+);
+
+for (const record of await observations.readAfter(cursor, 100)) {
+  await engine.ingest(record.observation); // Use PostgresWakeQueue as dispatcher for durable delivery.
+  await saveCursor(record.sequence); // Advance only after processing has durably succeeded.
+}
+```
+
+Persist each consumer cursor in host-owned storage. An observation feed replay is at-least-once, so consumers should use `TriggerEngine`'s dedupe store and an idempotent queue. The live WebSocket source does not backfill disconnect gaps; reconcile from a trusted RPC/indexer before treating the feed as complete.
+
 For persistent atomic claims, inject `PostgresDedupeStore` with an application-owned PostgreSQL pool and call `initialize()` from a controlled migration step. Incomplete claims expire after five minutes by default; successful deliveries remain deduplicated until explicitly pruned. `pruneRetained(cutoff, limit)` is an operational retention choice: set the cutoff beyond the source replay/backfill horizon.
 
 For durable delivery, use `PostgresWakeQueue` as the engine dispatcher. Apply its additive schema from a controlled migration, then let worker processes lease jobs. PostgreSQL time drives lease and retry deadlines, avoiding worker clock skew. The queue preserves exact `bigint` fields, rejects a reused dedupe key with changed content, and delivers at least once; a worker crash after the remote agent accepts a wake can still cause a repeat after lease expiry.

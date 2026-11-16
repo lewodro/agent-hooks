@@ -4,15 +4,17 @@ Trigger Hooks are the ingress side of Agent Hooks. A trusted chain observer rece
 
 ```text
 Solana RPC / indexer webhook
-        ↓ verify program, signature, slot, accounts, freshness
+        ↓ host validates source, finality, programs, accounts, and decoder output
 ChainObservation + LifecycleEvent
-        ↓ deterministic trigger predicate + durable dedupe
-agent wake queue (at-least-once)
+        ↓ PostgresObservationStore.append(id, observation)
+ordered replay feed + host-owned consumer cursor
+        ↓ TriggerEngine + PostgreSQL dedupe claims
+PostgresWakeQueue (at-least-once)
         ↓
 planner → simulation → policy → operator approval → separate execution service
 ```
 
-The package supports Solana RPC log subscriptions, HMAC-signed webhook intake, persistent PostgreSQL trigger claims, and a PostgreSQL wake queue. Protocol event decoding, durable source cursors/reconciliation, and the agent runtime remain host responsibilities. `PostgresDedupeStore` prevents concurrent duplicate trigger dispatch; `PostgresWakeQueue` persists the wake before the engine completes its claim. Neither table is an observation log, and a log subscription is not proof that a normalized lending event or LTV value is correct.
+The package supports Solana RPC log subscriptions, HMAC-signed webhook intake, an append-only PostgreSQL observation feed, persistent trigger claims, and a PostgreSQL wake queue. Protocol event decoding, chain backfill/reconciliation, consumer cursor persistence, and the agent runtime remain host responsibilities. `PostgresObservationStore` stores exact chain integers and supplies ordered replay. `PostgresDedupeStore` prevents concurrent duplicate trigger dispatch; `PostgresWakeQueue` persists the wake before the engine completes its claim. None of these tables is proof that a normalized lending event or LTV value is correct.
 
 ## Configure what should alert
 
