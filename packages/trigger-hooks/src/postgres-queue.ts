@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import type { WakeDispatcher, WakeRequest } from "./index.js";
 import type { TriggerPostgreSqlExecutor } from "./postgres-dedupe.js";
+import { decodeLosslessJson, encodeLosslessJson } from "./lossless-json.js";
 
 export interface PostgresWakeQueueOptions {
   leaseMilliseconds?: number;
@@ -151,29 +152,11 @@ function validateDedupeKey(key: string): void {
 }
 
 function encodeRequest(request: WakeRequest): string {
-  return JSON.stringify(canonicalize(request));
-}
-
-function canonicalize(value: unknown): unknown {
-  if (typeof value === "bigint") return { $agentHooksBigInt: value.toString() };
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, item]) => [key, canonicalize(item)]));
-  }
-  return value;
+  return encodeLosslessJson(request);
 }
 
 function decodeRequest(value: unknown): WakeRequest {
-  const parsed = typeof value === "string" ? JSON.parse(value) as unknown : value;
-  const decoded = JSON.parse(JSON.stringify(parsed), (_key, item: unknown) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
-    const fields = Object.entries(item);
-    if (fields.length !== 1 || fields[0]?.[0] !== "$agentHooksBigInt") return item;
-    const digits = fields[0][1];
-    if (typeof digits !== "string" || !/^(0|[1-9]\d*)$/.test(digits)) throw new Error("wake queue contains an invalid bigint");
-    return BigInt(digits);
-  }) as WakeRequest;
+  const decoded = decodeLosslessJson<WakeRequest>(value);
   if (!decoded || typeof decoded.dedupeKey !== "string" || !decoded.trigger || !decoded.observation) {
     throw new Error("wake queue contains an invalid request payload");
   }
