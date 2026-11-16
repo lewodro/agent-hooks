@@ -7,23 +7,19 @@ import prompts from "prompts";
 
 import { STANDARD_HOOK_NAMES } from "@agent-hooks/sdk";
 
-const TEMPLATE = (name: string, lifecycle: string) => `import { Hook, HookContext, HookDecision, flagsFrom } from "@agent-hooks/sdk";
+export function hookTemplate(name: string, lifecycle: string): string {
+  const binding = bindingName(name);
+  return `import { flagsFrom, type HookSpec } from "@agent-hooks/sdk";
 
-export class ${name} implements Hook {
-  readonly meta = {
-    name: "${name}",
-    version: "0.1.0",
-    author: "<your handle>",
-    flags: flagsFrom(["${lifecycle}"]),
-    description: "TODO: describe what this hook does",
-  };
-
-  evaluate(ctx: HookContext): HookDecision {
-    void ctx;
-    return HookDecision.Accept;
-  }
-}
+export const ${binding}: HookSpec = {
+  name: "${name}",
+  programId: "<replace-with-deployed-program-id>",
+  priority: 10,
+  flags: flagsFrom(["${lifecycle}"]),
+  config: {},
+};
 `;
+}
 
 export function createCommand(): Command {
   return new Command("create")
@@ -52,9 +48,9 @@ export function createCommand(): Command {
         if (!name) throw new Error("Hook name required");
         const dir = path.resolve(process.cwd(), name);
         await mkdir(dir, { recursive: true });
-        await writeFile(path.join(dir, `${name}.ts`), TEMPLATE(name, lifecycle));
+        await writeFile(path.join(dir, `${name}.ts`), hookTemplate(name, lifecycle));
         console.log(kleur.green(`Created ${path.join(dir, `${name}.ts`)}`));
-        console.log(`Next: ${kleur.yellow(`agent-hooks simulate --hook ${name}`)}`);
+        console.log(`Next: add ${kleur.yellow(bindingName(name))} to a Composition, then run ${kleur.yellow("agent-hooks deploy --help")}.`);
         return;
       }
 
@@ -80,6 +76,10 @@ export const composition = new Composition()
 
       throw new Error(`Unknown create target: ${target}`);
     });
+}
+
+function bindingName(name: string): string {
+  return name[0]!.toLowerCase() + name.slice(1);
 }
 
 function defaultArgs(name: string): string {
