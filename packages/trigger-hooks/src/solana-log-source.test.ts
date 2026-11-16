@@ -76,7 +76,6 @@ test("Solana backfill buffers a bounded gap and delivers observations oldest fir
     observed: 3,
     oldestSignature: "sig-old",
     newestSignature: "sig-new",
-    boundaryReached: true,
   });
 });
 
@@ -131,5 +130,5 @@ test("Solana backfill paginates to its checkpoint before delivering the whole ra
   assert.equal(delivered.length, 1_000);
   assert.equal(delivered[0], "sig-1");
   assert.equal(delivered.at(-1), "sig-1000");
-  assert.equal(result.boundaryReached, true);
+  assert.equal(result.observed, 1_000);
 });

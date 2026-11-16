@@ -289,7 +289,6 @@ export interface SolanaBackfillResult {
   observed: number;
   oldestSignature: string | null;
   newestSignature: string | null;
-  boundaryReached: boolean;
 }
 
 const MAX_SOLANA_BACKFILL_SIGNATURES = 10_000;
@@ -409,7 +408,6 @@ export class SolanaLogSource {
       observed: chronological.length,
       oldestSignature: chronological[0]?.signature ?? null,
       newestSignature: chronological.at(-1)?.signature ?? null,
-      boundaryReached: options.untilSignature ? boundaryReached : exhausted,
     };
   }
 
