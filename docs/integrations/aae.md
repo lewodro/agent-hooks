@@ -35,6 +35,40 @@ The adapter sends a JSON envelope with `schema: "agent-hooks/aae-economy-event@1
 
 The repository includes a Rust-shaped mock settlement event at [`examples/aae-economy-event.json`](../../examples/aae-economy-event.json) for receiver and outbox integration work. Its `payment_mode` is explicitly `mock`; it is a schema fixture, not a real transaction receipt.
 
+## Lose a reply and replay the batch
+
+Run the [example worker](../../examples/aae-outbox.mjs) from the repo root
+after `pnpm install` (Node 22.12+):
+
+```sh
+pnpm --filter @agent-hooks/trigger-hooks... run build
+node examples/aae-outbox.mjs
+node --test examples/aae-outbox.test.mjs
+```
+
+The loopback receiver records `aae:match_01:12` and drops the connection.
+It sees the same ID on retry and acknowledges it without acting again. The
+second pass through the fixture reads the saved outcome and skips the send.
+Expect `{ requests: 2, accepted: 1 }`.
+
+`drain` takes an ordered batch and a receipt journal. It waits 100 ms and
+200 ms between attempts. After three missing acknowledgements it parks
+the record and stops. Check the receiver by delivery ID before releasing
+that record. A parked notification may already have arrived.
+
+The fixture uses one consumer and in-memory deduplication. In a service,
+persist the receiver's ID and its effect together, scope the journal to a
+single destination and environment, and resume from the same immutable batch.
+The retry limit here applies per invocation.
+
+To try a persistent journal, run `node examples/aae-outbox.mjs --hexagon`
+with a local Hexagon control plane and the [0.2.0 SDK](https://github.com/NexusFox88/Hexagon/releases/tag/sdk-v0.2.0)
+(`hexagon-agent-sdk`) installed in a scratch checkout.
+The [optional adapter](../../examples/aae-journal.mjs) stores delivery IDs,
+outcomes and attempt counts. Each demo gets a fresh batch ID. Reuse the same
+ID with `openJournal(batch)` to read checkpoints after a restart. The
+default example needs neither the SDK nor a running service.
+
 ## Trust and economic safety
 
 - This integration sends notifications. It does not advance an AAE match, create/confirm receipts, settle a match, sign a transaction, or control a wallet.
